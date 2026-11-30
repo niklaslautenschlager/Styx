@@ -19,15 +19,18 @@ A local terminal orchestrator that runs **Google Antigravity (`agy`)**, **Anthro
 
 ## Prerequisites
 
-- **Node.js 22+** (or **Bun**) & **Git 2.30+**
+- **Node.js 22.13+** (uses the built-in `node:sqlite`) & **Git 2.30+**
 - Authenticated local CLIs: `agy`, `claude`, and `codex`
 
 ## Quick Start
 
 ```bash
-# Install dependencies & build
+# Install dependencies and put `styx` on your PATH (plain JS, no build step)
 npm install
-npm run build
+ln -s "$PWD/bin/styx.js" ~/.local/bin/styx   # or: npm link
+
+# Interactive: splash, then arrow-key menus for everything below
+styx
 
 # Verify installed CLIs, Git, hooks, and MCP connectivity
 styx doctor
@@ -42,16 +45,47 @@ styx run "Build a REST API with auth and a React dashboard" \
   --max-reworks 3
 ```
 
+## Terminal UI
+
+Run `styx` with no arguments for the menu: convene the council (goal, members, leader, test command, rework
+limit, visa policy), demo, doctor, status or cleanup. Every command also works non-interactively.
+
+During a session the output is a council room: each vendor speaks in its own colour and glyph
+(◆ agy, ✻ claude, ◉ codex), code blocks are boxed with line numbers and highlighting (diffs in green/red),
+◈ marks council events, ⊘ border blocks and ⇄ visas. A status line shows who is working.
+Set `NO_COLOR=1` or pipe the output for plain `[vendor] line` logs.
+
 ## TUI Hotkeys
 
 | Key | Action |
 | :--- | :--- |
-| `1` / `2` / `3` | Focus & scroll `agy`, `claude`, or `codex` pane |
-| `Tab` | Focus the Council & Border Control feed |
-| `a` / `d` | Manually approve or deny a pending sector access request |
-| `m` | Broadcast a human directive to the council |
-| `p` | Pause / resume execution |
+| `a` / `d` | Approve or deny the oldest pending `write_lock` visa |
 | `q` | Graceful shutdown (preserves worktrees) |
+
+`--auto-approve` approves every `write_lock` visa without asking.
+
+## MVP status
+
+Working: deliberation → locked `plan.md`/`sectors.yaml` → one worktree per vendor → `border-guard` hook + `styx` MCP bus
+(`request_visa`, `send_message`, `read_messages`, `sector_map`) → merge-time sector check → integration branch → tests →
+Leader review → targeted rework. Live-checked against `claude` and `codex`; `agy` wiring follows its documented
+workspace-plugin format but has not been run live yet.
+
+Not built yet:
+
+- Side-by-side panes: the council room is a single scrolling stream.
+- Live streaming of `claude`/`agy` replies: `-p` mode prints each answer when the agent finishes (codex streams its progress).
+- Hotkeys `1`/`2`/`3`, `Tab`, `m` (human directive) and `p` (pause).
+- Resuming a session: everything is recorded in `.council/state.db`, but `styx run` always starts a new session.
+- Multi-round negotiation: deliberation is one proposal per vendor plus a Leader decision.
+
+Known limits:
+
+- Sectors are path prefixes (`api/`, `package.json`), not globs. Paths in no sector are open to everyone.
+- The hook can't parse shell commands, so a vendor can write across a border with e.g. `echo > file`.
+  Styx catches that when it checks each branch's diff before merging and sends the vendor back to revert it.
+- The test command runs in a fresh integration worktree: include setup if you need it, e.g. `--test-cmd "npm ci && npm test"`.
+- Styx never merges into your branch; it tells you the integration branch to merge yourself.
 
 ## Cleanup
 

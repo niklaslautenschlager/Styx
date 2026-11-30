@@ -1,0 +1,11 @@
+{
+  "name": "styx",
+  "version": "0.1.0",
+  "description": "Local terminal orchestrator running agy, claude and codex as an engineering council on one repo",
+  "type": "module",
+  "bin": { "styx": "bin/styx.js" },
+  "scripts": { "test": "node --no-warnings --test" },
+  "engines": { "node": ">=22.13" },
+  "license": "BSD-3-Clause",
+  "dependencies": { "yaml": "^2.6.0" }
+}
