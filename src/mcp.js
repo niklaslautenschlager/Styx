@@ -13,8 +13,8 @@ export const TOOLS = [
   {
     name: 'request_visa',
     description: 'Request access to paths in another vendor\'s sector. mode "ask_owner" (default, preferred: no merge conflicts) ' +
-      'sends the owner a change request to apply in their own sector. mode "write_lock" asks the council for a temporary ' +
-      'write permit and waits for the decision.',
+      'sends the owner a change request to apply in their own sector. mode "write_lock" asks the council for a write permit that ' +
+      'lasts until your turn ends, and waits up to 2.5 minutes for the decision; call it again with the same paths to keep waiting.',
     inputSchema: {
       type: 'object', required: ['paths', 'purpose'],
       properties: { paths: { type: 'array', items: str }, purpose: str, mode: { type: 'string', enum: ['ask_owner', 'write_lock'] } },
@@ -38,19 +38,25 @@ function tools({ vendor, council, session }) {
       const sectors = loadSectors(council)
       const owners = [...new Set(paths.map((p) => ownerOf(p, sectors)))].filter((o) => o && o !== vendor)
       if (!owners.length) return 'Those paths are not in another vendor\'s sector; no visa needed.'
-      const { lastInsertRowid: id } = db.prepare('INSERT INTO visas(session, vendor, paths, purpose, mode, status) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(session, vendor, JSON.stringify(paths), purpose, mode, mode === 'ask_owner' ? 'routed' : 'pending')
-      event(db, session, 'visa', `#${id} ${vendor} -> ${owners.join(',')} [${mode}] ${paths.join(', ')}: ${purpose}`)
+      const key = JSON.stringify(paths)
+      // Asking again for the same paths keeps waiting on the same write_lock visa instead of filing a new one.
+      let id = mode === 'write_lock' && db.prepare("SELECT id FROM visas WHERE session = ? AND vendor = ? AND mode = 'write_lock' AND status = 'pending' AND paths = ?").get(session, vendor, key)?.id
+      if (!id) {
+        id = db.prepare('INSERT INTO visas(session, vendor, paths, purpose, mode, status) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(session, vendor, key, purpose, mode, mode === 'ask_owner' ? 'routed' : 'pending').lastInsertRowid
+        event(db, session, 'visa', `#${id} ${vendor} -> ${owners.join(',')} [${mode}] ${paths.join(', ')}: ${purpose}`)
+      }
       if (mode === 'ask_owner') {
         for (const o of owners) send(o, `[visa #${id}] ${vendor} asks you to change ${paths.join(', ')}: ${purpose}`)
         return `Request #${id} sent to ${owners.join(', ')}; they will apply it in their sector. Carry on with your own work.`
       }
-      for (let i = 0; i < 600; i++) {
+      // agy cuts MCP calls off after 3 minutes and codex after 5, so never block longer than 150 s per call.
+      for (let i = 0; i < 150; i++) {
         const { status } = db.prepare('SELECT status FROM visas WHERE id = ?').get(id)
-        if (status !== 'pending') return status === 'approved' ? `Visa #${id} approved: you may now edit ${paths.join(', ')}.` : `Visa #${id} denied. Use mode "ask_owner" instead.`
+        if (status !== 'pending') return status === 'approved' ? `Visa #${id} approved: you may now edit ${paths.join(', ')} until your turn ends.` : `Visa #${id} denied. Use mode "ask_owner" instead.`
         await sleep(1000)
       }
-      return `Visa #${id} is still pending after 10 minutes. Continue other work; use ask_owner if it is blocking.`
+      return `Visa #${id} is still pending. Call request_visa again with the same paths to keep waiting, or use mode "ask_owner" if it is blocking.`
     },
     send_message({ to, text }) {
       const known = Object.keys(loadSectors(council))

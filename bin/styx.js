@@ -2,7 +2,7 @@
 import { parseArgs } from 'node:util'
 import { VENDORS } from '../src/util.js'
 import { run } from '../src/run.js'
-import { doctor, status, cleanup, demo } from '../src/commands.js'
+import { doctor, status, show, merge, cleanup, demo } from '../src/commands.js'
 
 const USAGE = `usage:
   styx                             interactive menu (in a terminal)
@@ -11,6 +11,8 @@ const USAGE = `usage:
   styx run "<goal>" [--leader claude] [--vendors agy,claude,codex]
            [--test-cmd "npm test"] [--max-reworks 3] [--auto-approve]
   styx status                      recent sessions, rounds and pending visas
+  styx show [session]              the council's result (latest session by default)
+  styx merge [session]             merge that result into your current branch
   styx cleanup                     remove Styx worktrees and styx/* branches`
 
 const { values: o, positionals: [cmd, ...rest] } = parseArgs({
@@ -33,6 +35,8 @@ try {
   else if (cmd === 'doctor') process.exitCode = (await doctor()) ? 0 : 1
   else if (cmd === 'demo') process.exitCode = (await demo()) ? 0 : 1
   else if (cmd === 'status') status()
+  else if (cmd === 'show') show(rest[0])
+  else if (cmd === 'merge') process.exitCode = merge(rest[0]) ? 0 : 1
   else if (cmd === 'cleanup') cleanup()
   else if (cmd === 'run') {
     const goal = rest.join(' ').trim()

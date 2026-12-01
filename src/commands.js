@@ -48,6 +48,7 @@ export function status() {
   const db = openDb(council)
   for (const s of db.prepare('SELECT * FROM sessions ORDER BY created DESC LIMIT 5').all()) {
     log('styx', `${s.id}  ${s.status.padEnd(12)} leader=${s.leader}  ${s.goal}`)
+    if (tryGit(['rev-parse', '--verify', '-q', `styx/${s.id}/integration`]).ok) log('styx', `    result: styx/${s.id}/integration (styx show ${s.id} · styx merge ${s.id})`)
     for (const r of db.prepare('SELECT n, result FROM rounds WHERE session = ? ORDER BY n').all(s.id)) {
       const x = JSON.parse(r.result)
       log('styx', `    round ${r.n}: ${x.approved ? 'approved' : `rework ${Object.keys(x.rework).join(', ') || '-'}`}, tests exit ${x.tests}`)
@@ -56,6 +57,40 @@ export function status() {
       log('border', `    pending visa #${v.id} ${v.vendor} [${v.mode}] ${JSON.parse(v.paths).join(', ')}`)
     }
   }
+}
+
+// A session from state.db: the given id, else the latest one.
+function sessionOf(id) {
+  const { repo, council } = councilDir()
+  if (!fs.existsSync(path.join(council, 'state.db'))) throw new Error('no Styx sessions in this repo')
+  const db = openDb(council)
+  const s = id ? db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) : db.prepare('SELECT * FROM sessions ORDER BY id DESC LIMIT 1').get()
+  if (!s) throw new Error(id ? `no session ${id}` : 'no Styx sessions in this repo')
+  const branch = `styx/${s.id}/integration`
+  if (!tryGit(['rev-parse', '--verify', '-q', branch], repo).ok) throw new Error(`${branch} is gone (styx cleanup deletes it)`)
+  return { ...s, repo, branch }
+}
+
+// The council's result: diff stat and full diff against the commit the session started from (git's pager and colours).
+export function show(id) {
+  const s = sessionOf(id)
+  log('styx', `session ${s.id} (${s.status}): ${s.goal}`)
+  log('styx', `${s.branch} vs ${s.base.slice(0, 10)}; styx merge ${s.id} brings it into your branch`)
+  spawnSync('git', ['diff', '--stat', '--patch', s.base, s.branch], { cwd: s.repo, stdio: 'inherit' })
+}
+
+// Brings the result into the current branch: a fast-forward when HEAD is still the session's base.
+export function merge(id) {
+  const s = sessionOf(id)
+  const into = git(['rev-parse', '--abbrev-ref', 'HEAD'], s.repo)
+  const r = tryGit(['merge', '--no-edit', s.branch], s.repo)
+  if (!r.ok) {
+    if (/CONFLICT/.test(r.out)) tryGit(['merge', '--abort'], s.repo) // only our own merge; never abort one the user had going
+    log('styx', `could not merge ${s.branch} into ${into}:\n${r.out.trim()}`)
+    return false
+  }
+  log('styx', `merged ${s.branch} into ${into}: the council's work is now in your checkout`)
+  return true
 }
 
 export function cleanup() {

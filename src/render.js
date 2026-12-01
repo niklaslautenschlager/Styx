@@ -101,8 +101,10 @@ export function endTurn(tag) {
 }
 
 function drawStatus() {
+  const who = [...busy].map((v) => `${WHO[v].c}${WHO[v].g} ${v}${R}`).join('  '), hint = 'working · a/d visa · q quit'
+  // One row only: a wrapped status line can't be cleared with \r\x1b[2K.
   status = busy.size
-    ? `${PURPLE}${FRAMES[spin++ % FRAMES.length]}${R} ${[...busy].map((v) => `${WHO[v].c}${WHO[v].g} ${v}${R}`).join('  ')}  ${D}working · a/d visa · q quit${R}`
+    ? `${PURPLE}${FRAMES[spin++ % FRAMES.length]}${R} ${who}${strip(who).length + hint.length + 4 < cols() ? `  ${D}${hint}${R}` : ''}`
     : ''
   out.write('\r\x1b[2K' + status)
 }

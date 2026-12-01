@@ -2,9 +2,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import YAML from 'yaml'
 
-// shortcut: sectors are path prefixes (dirs or files), not globs; add glob matching if prefixes prove too coarse.
+// A sector entry is a path prefix (dir or file) or a glob such as src/**/*.test.js.
 const norm = (p) => p.replace(/^\.\/+/, '').replace(/\/+$/, '')
-export const under = (rel, p) => { p = norm(p); return p === '' || p === '.' || rel === p || rel.startsWith(p + '/') }
+const GLOB = /[*?[\]{}]/
+export const under = (rel, p) => {
+  p = norm(p)
+  return p === '' || p === '.' || rel === p || rel.startsWith(p + '/') || (GLOB.test(p) && (path.matchesGlob(rel, p) || path.matchesGlob(rel, p + '/**')))
+}
 
 export const loadSectors = (council) => YAML.parse(fs.readFileSync(path.join(council, 'sectors.yaml'), 'utf8')) ?? {}
 

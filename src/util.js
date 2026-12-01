@@ -20,9 +20,12 @@ export function log(tag, msg, err = false) {
 
 export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
-// Agents wrap JSON in prose; take the last ```json block, else the outermost braces.
+// Agents wrap JSON in prose; take the last ```json block, else the outermost braces. Fences must sit on their own
+// line: a plan's markdown may hold ``` inside a JSON string, never at a line start.
 export function parseJson(text) {
-  const blocks = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)]
-  const raw = blocks.length ? blocks.at(-1)[1] : text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)
-  try { return JSON.parse(raw) } catch { return null }
+  const block = [...text.matchAll(/^```(?:json)?[ \t]*\n([\s\S]*?)\n```/gm)].at(-1)?.[1]
+  for (const raw of [block, text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)]) {
+    try { if (raw) return JSON.parse(raw) } catch {}
+  }
+  return null
 }

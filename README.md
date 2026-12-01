@@ -4,18 +4,19 @@ A local terminal orchestrator that runs **Google Antigravity (`agy`)**, **Anthro
 
 ## How It Works
 
-1. **Deliberate** — All three CLIs inspect the repo in read-only mode, negotiate architecture over a local MCP bus, and let the Council Leader lock `plan.md` and `sectors.yaml`.
+1. **Deliberate** — The Council Leader inspects the repo read-only and drafts `plan.md` and `sectors.yaml`. The other members review the draft read-only and raise objections; the Leader revises and locks the plan. Nobody writes code before that.
 2. **Execute** — Each vendor runs concurrently in its own Git worktree and spawns native subagents freely inside its assigned sector.
-3. **Cross Borders** — A `PreToolUse` hook (`border-guard`) blocks unauthorized edits outside a vendor's sector. To access another compartment, an agent must request a visa via MCP stating its exact paths and purpose.
-4. **Review & Rework** — Once all sectors submit, Styx merges the branches into an integration branch, runs tests, and has the Council Leader review the full diff. Failing sectors loop back for targeted rework.
+3. **Cross Borders** — A `PreToolUse` hook (`border-guard`) blocks edits outside a vendor's sector, including common shell writes. To access another compartment, an agent requests a visa via MCP stating its exact paths and purpose. Anything that still slips across is reverted after the turn and forwarded to the owner as a change request.
+4. **Review & Rework** — Once all sectors submit, Styx merges the branches into an integration branch, runs tests, and has the Council Leader review the diff. Failing sectors loop back for targeted rework, starting from the merged result so they see each other's work; merge conflicts go back to their vendor to resolve.
+5. **Deliver** — `styx show` prints the result and `styx merge` brings it into your branch. The worktrees are removed; the branches stay.
 
 ## Key Features
 
 - **Native CLI Wrapping:** Spawns official `agy`, `claude`, and `codex` binaries directly—preserving each vendor's built-in subagents, tools, and auth.
-- **Hard Compartment Isolation:** Separate Git worktrees, isolated runtime ports/env vars, and programmatic path enforcement via `sectors.yaml` + `grants.json`.
-- **Diplomatic Write Protocol:** Cross-sector edits default to asking the sector owner to apply the change locally (avoiding merge conflicts), or require a scoped temporary write lock.
-- **Live Terminal UI:** Three side-by-side vendor streams, a real-time Council & Border Control feed, and one-keystroke human overrides.
-- **Resumable State:** Full session history, visas, and review rounds persisted in `.council/state.db` (SQLite).
+- **Hard Compartment Isolation:** Separate Git worktrees (agents never touch your checkout, not even while planning), a port block per vendor (`$PORT`), and path enforcement via `sectors.yaml` + `grants.json`.
+- **Diplomatic Write Protocol:** Cross-sector edits default to asking the sector owner to apply the change locally (avoiding merge conflicts), or require a write lock that ends with the requester's turn.
+- **Live Terminal UI:** One council-room stream with every vendor's replies and tool calls as they happen, a Border Control feed, and one-keystroke human overrides.
+- **Recorded State:** Session history, visas, messages and review rounds in `.council/state.db` (SQLite).
 
 ## Prerequisites
 
@@ -41,18 +42,23 @@ styx demo
 # Run a council session on your repo
 styx run "Build a REST API with auth and a React dashboard" \
   --leader claude \
-  --test-cmd "npm test" \
+  --test-cmd "npm ci && npm test" \
   --max-reworks 3
+
+# Read the result, then bring it into your current branch
+styx show
+styx merge
 ```
 
 ## Terminal UI
 
 Run `styx` with no arguments for the menu: convene the council (goal, members, leader, test command, rework
-limit, visa policy), demo, doctor, status or cleanup. Every command also works non-interactively.
+limit, visa policy), show or merge the latest result, demo, doctor, status or cleanup. After an approved session it
+offers to merge the result. Every command also works non-interactively.
 
 During a session the output is a council room: each vendor speaks in its own colour and glyph
-(◆ agy, ✻ claude, ◉ codex), code blocks are boxed with line numbers and highlighting (diffs in green/red),
-◈ marks council events, ⊘ border blocks and ⇄ visas. A status line shows who is working.
+(◆ agy, ✻ claude, ◉ codex), tool calls are dimmed one-liners, code blocks are boxed with line numbers and highlighting
+(diffs in green/red), ◈ marks council events, ⊘ border blocks and ⇄ visas. A status line shows who is working.
 Set `NO_COLOR=1` or pipe the output for plain `[vendor] line` logs.
 
 ## TUI Hotkeys
@@ -60,32 +66,42 @@ Set `NO_COLOR=1` or pipe the output for plain `[vendor] line` logs.
 | Key | Action |
 | :--- | :--- |
 | `a` / `d` | Approve or deny the oldest pending `write_lock` visa |
-| `q` | Graceful shutdown (preserves worktrees) |
+| `q` | Graceful shutdown: stops every agent and its subprocesses, keeps worktrees |
 
-`--auto-approve` approves every `write_lock` visa without asking.
+`--auto-approve` approves every `write_lock` visa without asking. A `write_lock` call waits up to 2.5 minutes for you
+(agy cuts MCP calls off at 3 and codex at 5); the agent then calls again to keep waiting on the same visa.
 
 ## MVP status
 
-Working: deliberation → locked `plan.md`/`sectors.yaml` → one worktree per vendor → `border-guard` hook + `styx` MCP bus
-(`request_visa`, `send_message`, `read_messages`, `sector_map`) → merge-time sector check → integration branch → tests →
-Leader review → targeted rework. Live-checked against `claude` and `codex`; `agy` wiring follows its documented
-workspace-plugin format but has not been run live yet.
+Working, and run live against `agy`, `claude` and `codex`: leader draft → member objections → locked
+`plan.md`/`sectors.yaml` → one worktree per vendor → `border-guard` hook + `styx` MCP bus (`request_visa`,
+`send_message`, `read_messages`, `sector_map`) → post-turn sector check → integration branch → tests → Leader review →
+targeted rework → `styx show` / `styx merge`.
+
+Sandboxing per vendor:
+
+- `claude` runs Bash in Claude Code's sandbox: writes only inside its worktree, network only to package registries.
+- `codex` runs in its `workspace-write` sandbox: writes only inside its worktree, no network.
+- `agy` runs with `--dangerously-skip-permissions` and no sandbox. Its `--sandbox` is bypassed by that flag, and without
+  it a headless run ends with no answer at the first permission it cannot ask for. The hook still guards its edits.
 
 Not built yet:
 
 - Side-by-side panes: the council room is a single scrolling stream.
-- Live streaming of `claude`/`agy` replies: `-p` mode prints each answer when the agent finishes (codex streams its progress).
 - Hotkeys `1`/`2`/`3`, `Tab`, `m` (human directive) and `p` (pause).
 - Resuming a session: everything is recorded in `.council/state.db`, but `styx run` always starts a new session.
-- Multi-round negotiation: deliberation is one proposal per vendor plus a Leader decision.
+- More than one negotiation round: the Leader drafts, the members object once, the Leader decides.
 
 Known limits:
 
-- Sectors are path prefixes (`api/`, `package.json`), not globs. Paths in no sector are open to everyone.
-- The hook can't parse shell commands, so a vendor can write across a border with e.g. `echo > file`.
-  Styx catches that when it checks each branch's diff before merging and sends the vendor back to revert it.
-- The test command runs in a fresh integration worktree: include setup if you need it, e.g. `--test-cmd "npm ci && npm test"`.
-- Styx never merges into your branch; it tells you the integration branch to merge yourself.
+- Sectors are path prefixes (`api/`, `package.json`) or globs (`src/**/*.test.js`). Paths in no sector are open to everyone.
+- The hook reads common shell writes (`>`, `tee`, `sed -i`, `rm`, `cp`/`mv` targets) as written; it doesn't follow `cd`
+  or variables. Whatever slips through is reverted on the vendor's branch after its turn and sent to the owner.
+- The test command runs in a fresh integration worktree without `node_modules`: include setup, e.g.
+  `--test-cmd "npm ci && npm test"` (the menu suggests that when `package.json` has a test script).
+- In round 1 each vendor sees only its own sector's work (the others' arrives at integration), so it can't run the
+  whole test suite yet; rework rounds start from the merged result.
+- Styx never merges into your branch on its own; `styx merge` (or the menu) does it when you say so.
 
 ## Cleanup
 

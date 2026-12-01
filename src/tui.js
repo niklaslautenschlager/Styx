@@ -1,11 +1,13 @@
 // `styx` with no arguments: splash, ferry animation, then arrow-key menus over the same commands as the CLI.
+import fs from 'node:fs'
+import path from 'node:path'
 import readline from 'node:readline'
 import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { R, B, D, PURPLE, WHO, rgb, strip } from './render.js'
-import { VENDORS, log } from './util.js'
+import { VENDORS, log, git } from './util.js'
 import { run, councilDir } from './run.js'
-import { doctor, status, cleanup, demo } from './commands.js'
+import { doctor, status, show, merge, cleanup, demo } from './commands.js'
 
 const out = process.stdout, stdin = process.stdin
 const GREEN = rgb(134, 239, 172)
@@ -114,14 +116,25 @@ async function ask(question, { def = '', hint = '', required = false } = {}) {
 
 const vendorItem = (v) => ({ label: `${WHO[v].c}${WHO[v].g} ${v}${R}`, value: v })
 
+// Integration worktrees start without node_modules, so the default test command installs first.
+function testDefault(repo) {
+  try {
+    const test = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).scripts?.test
+    if (test && !/no test specified/.test(test)) return `${fs.existsSync(path.join(repo, 'package-lock.json')) ? 'npm ci' : 'npm install'} && npm test`
+  } catch {}
+  return ''
+}
+
 async function convene() {
-  try { councilDir() } catch { return log('styx', 'not inside a git repository: cd into the repo the council should work on, then run styx again') }
+  let repo
+  try { ({ repo } = councilDir()) } catch { return log('styx', 'not inside a git repository: cd into the repo the council should work on, then run styx again') }
   const goal = await ask('Goal for the council', { required: true })
   const vendors = await select('Who sits on the council?', VENDORS.map(vendorItem), { multi: true })
   if (!vendors) return
   const leader = await select('Council Leader', vendors.map(vendorItem), { initial: Math.max(0, vendors.indexOf('claude')) })
   if (!leader) return
-  const testCmd = await ask('Test command', { hint: '(empty: no tests, e.g. npm ci && npm test)' })
+  const def = testDefault(repo)
+  const testCmd = await ask('Test command', def ? { def } : { hint: '(empty: no tests, e.g. npm ci && npm test)' })
   const maxReworks = await select('Max rework rounds', [0, 1, 2, 3, 5].map((n) => ({ label: String(n), value: n })), { initial: 3 })
   if (maxReworks === null) return
   const autoApprove = await select('Write-lock visas', [
@@ -129,13 +142,23 @@ async function convene() {
     { label: 'Auto-approve', hint: 'grant every write_lock request', value: true },
   ])
   if (autoApprove === null) return
-  await run(goal, { leader, vendors, testCmd: testCmd || undefined, maxReworks, autoApprove })
+  if (!(await run(goal, { leader, vendors, testCmd: testCmd || undefined, maxReworks, autoApprove }))) return
+  const into = git(['rev-parse', '--abbrev-ref', 'HEAD'], repo)
+  const now = await select(`Bring the result into ${into}?`, [
+    { label: 'Merge now', hint: 'styx merge', value: 'merge' },
+    { label: 'Show the diff first', hint: 'styx show, then merge', value: 'show' },
+    { label: 'Not now', hint: 'Merge result in this menu later', value: null },
+  ])
+  if (now === 'show') show()
+  if (now) merge()
 }
 
 const MENU = [
   { label: 'Convene the council', hint: 'run a session on this repo', value: convene },
   { label: 'Demo', hint: 'offline simulation, no API cost', value: demo },
   { label: 'Doctor', hint: 'check CLIs, git, border-guard, MCP bus', value: doctor },
+  { label: 'Show result', hint: 'diff of the latest session', value: () => show() },
+  { label: 'Merge result', hint: 'merge the latest session into your branch', value: () => merge() },
   { label: 'Status', hint: 'recent sessions and pending visas', value: status },
   { label: 'Cleanup', hint: 'remove worktrees and styx/* branches', value: cleanup },
   { label: 'Quit', value: null },

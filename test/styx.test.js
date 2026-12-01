@@ -5,9 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { extractPaths, verdict } from '../src/guard.js'
-import { ownerOf } from '../src/sectors.js'
-import { wiring } from '../src/vendors.js'
+import { extractPaths, shellTargets, verdict } from '../src/guard.js'
+import { ownerOf, allowed } from '../src/sectors.js'
+import { wiring, reader } from '../src/vendors.js'
 import { mcpCall } from '../src/mcp.js'
 import { openDb } from '../src/db.js'
 import { parseJson } from '../src/util.js'
@@ -25,9 +25,18 @@ const council = () => {
 
 test('extractPaths covers claude, agy and codex payload shapes', () => {
   assert.deepEqual(extractPaths({ file_path: '/w/api/a.js', content: 'x\ny' }), ['/w/api/a.js'])
-  assert.deepEqual(extractPaths({ TargetFile: '/w/web/i.html', CodeContent: 'hi' }), ['/w/web/i.html'])
+  assert.deepEqual(extractPaths({ Path: '/w/web/i.html', Content: 'hi', Overwrite: true }), ['/w/web/i.html']) // agy write_file
   const patch = '*** Begin Patch\n*** Update File: api/a.js\n*** Move to: tests/b.js\n*** Add File: web/c.html\n*** End Patch'
-  assert.deepEqual(extractPaths({ command: ['apply_patch', patch] }), ['api/a.js', 'tests/b.js', 'web/c.html'])
+  assert.deepEqual(extractPaths({ command: patch }), ['api/a.js', 'tests/b.js', 'web/c.html']) // codex apply_patch
+})
+
+test('shellTargets finds common shell writes and ignores quoted text and fd redirects', () => {
+  assert.deepEqual(shellTargets('echo y > api/a.js'), ['api/a.js'])
+  assert.deepEqual(shellTargets('cat <<EOF >>web/x.html 2>&1'), ['web/x.html'])
+  assert.deepEqual(shellTargets('npm test 2> err.log >/dev/null'), ['err.log', '/dev/null'])
+  assert.deepEqual(shellTargets('ls | tee -a out.txt && sed -i.bak "s/a/b/" api/b.js'), ['out.txt', 'api/b.js'])
+  assert.deepEqual(shellTargets('rm -rf api/old && cp -r src/x api/new; mv a b'), ['api/old', 'api/new', 'b'])
+  assert.deepEqual(shellTargets('echo "a > b" && grep -r x . 2>&1 | head'), [])
 })
 
 test('ownerOf uses the longest prefix and leaves unowned paths open', () => {
@@ -49,6 +58,17 @@ test('verdict: own sector, foreign sector, grants, other worktrees, wiring files
   fs.writeFileSync(path.join(c, 'grants.json'), JSON.stringify([{ vendor: 'codex', paths: ['api/a.js'] }]))
   assert.equal(v(['api/a.js']), null)
   assert.match(v(['api/b.js']), /claude's sector/)
+  const ro = (files) => verdict({ vendor: 'codex', worktree: wt, council: c, cwd: wt, files, readonly: true })
+  assert.match(ro(['tests/a.js']), /read-only phase/)
+  assert.equal(ro(['/tmp/notes.md']), null)
+})
+
+test('sectors accept globs next to prefixes', () => {
+  const s = { codex: ['src/**/*.test.js'], claude: ['src/'] }
+  assert.equal(ownerOf('src/api/a.test.js', s), 'codex')
+  assert.equal(ownerOf('src/api/a.js', s), 'claude')
+  assert.equal(allowed('codex', 'src/a.test.js', s, []), true)
+  assert.equal(allowed('codex', 'src/a.js', s, [{ vendor: 'codex', paths: ['src/*.js'] }]), true)
 })
 
 test('guard speaks both hook dialects and fails closed', () => {
@@ -57,12 +77,19 @@ test('guard speaks both hook dialects and fails closed', () => {
     const { guard } = wiring(vendor, { council: c, session: 's', worktree })
     return spawnSync(guard[0], guard.slice(1), { input: payload, encoding: 'utf8' })
   }
-  const agy = hook('agy', JSON.stringify({ toolCall: { name: 'write_to_file', args: { TargetFile: path.join(worktree, 'api/x.js') } }, cwd: worktree }))
+  // Payload shapes as recorded from the live CLIs.
+  const agy = hook('agy', JSON.stringify({ toolCall: { name: 'write_file', args: { Path: path.join(worktree, 'api/x.js'), Content: 'x' } }, cwd: worktree }))
   assert.equal(JSON.parse(agy.stdout).decision, 'deny')
-  const ok = hook('agy', JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'ls' } }, cwd: worktree }))
+  const ok = hook('agy', JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'ls > web/list.txt' } }, cwd: worktree }))
   assert.equal(JSON.parse(ok.stdout).decision, 'allow')
+  const shell = hook('agy', JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'echo y > api/shell.js' } }, cwd: worktree }))
+  assert.equal(JSON.parse(shell.stdout).decision, 'deny')
+  const sed = hook('agy', JSON.stringify({ toolCall: { name: 'sed_file', args: { Path: 'api/x.js' } }, cwd: worktree }))
+  assert.equal(JSON.parse(sed.stdout).decision, 'deny')
   const claude = hook('claude', JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: 'web/x.html' }, cwd: worktree }))
   assert.equal(claude.status, 2)
+  const codex = hook('codex', JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'sed -i s/a/b/ web/x.html' }, cwd: worktree }))
+  assert.equal(codex.status, 2)
   assert.equal(hook('claude', 'not json').status, 2)
 })
 
@@ -79,10 +106,50 @@ test('write_lock visa waits for a decision, then the guard honours the grant', a
 
   const bad = await mcpCall(mcp, 'tools/call', { name: 'request_visa', arguments: { paths: ['../etc/passwd'], purpose: 'x' } })
   assert.equal(bad.isError, true)
+
+  // Calling again for the same paths keeps waiting on the same visa (agy and codex cut long MCP calls off).
+  const ask = () => mcpCall(mcp, 'tools/call', { name: 'request_visa', arguments: { paths: ['api/b.js'], purpose: 'again', mode: 'write_lock' } })
+  const first = ask()
+  while (!(visa = db.prepare("SELECT id FROM visas WHERE status = 'pending'").get())) await new Promise((r) => setTimeout(r, 50))
+  const second = ask()
+  await new Promise((r) => setTimeout(r, 1500))
+  db.prepare("UPDATE visas SET status = 'denied' WHERE id = ?").run(visa.id)
+  for (const r of await Promise.all([first, second])) assert.match(r.content[0].text, new RegExp(`Visa #${visa.id} denied`))
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM visas WHERE paths = '[\"api/b.js\"]'").get().n, 1)
+})
+
+test('readers turn each CLI stream into prose, dim tool lines and the final answer', () => {
+  const feed = (v, events) => { const r = reader(v), out = { lines: [], final: null }; for (const e of events) { const x = r(e); out.lines.push(...(x.lines ?? [])); if (x.final) out.final = x.final } return out }
+  // Lines recorded from claude 2.1.333, codex 0.172.0 and agy 1.5.20.
+  const claude = feed('claude', [
+    { type: 'system', subtype: 'init' },
+    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'Looking.' }, { type: 'tool_use', name: 'Bash', input: { command: 'ls -la' } }] } },
+    { type: 'result', subtype: 'success', result: 'pong' },
+  ])
+  assert.deepEqual(claude, { lines: [['Looking.'], ['Bash ls -la', true]], final: 'pong' })
+  const codex = feed('codex', [
+    { type: 'thread.started' },
+    { type: 'item.completed', item: { type: 'error', message: '`--dangerously-bypass-hook-trust` is enabled.' } },
+    { type: 'item.started', item: { type: 'command_execution', command: "/bin/bash -lc 'cat a.txt'" } },
+    { type: 'item.completed', item: { type: 'file_change', changes: [{ path: '/w/b.txt', kind: 'add' }] } },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'pong' } },
+  ])
+  assert.deepEqual(codex, { lines: [['$ cat a.txt', true], ['add /w/b.txt', true], ['pong']], final: 'pong' })
+  const su = (o) => ({ event: 'step_update', step_update: o })
+  const agy = feed('agy', [
+    su({ state: 'ACTIVE', step_type: 'tool', tool_name: 'write_file', tool_info: { parameters: { Path: '/w/api/x.js' } } }),
+    su({ state: 'ERROR', step_type: 'tool', tool_name: 'write_file', tool_info: { error: { message: 'denied by pre-tool hook' } } }),
+    su({ state: 'ACTIVE', step_type: 'agent_response', text_delta: 'po' }),
+    su({ state: 'DONE', step_type: 'agent_response', text_delta: 'ng\n' }),
+    { event: 'result', result: { status: 'SUCCESS', response: 'pong' } },
+  ])
+  assert.deepEqual(agy, { lines: [['write_file /w/api/x.js', true], ['write_file: denied by pre-tool hook', true], ['pong']], final: 'pong' })
 })
 
 test('parseJson takes the last json block or bare object', () => {
   assert.deepEqual(parseJson('a\n```json\n{"a":1}\n```\nb\n```json\n{"b":2}\n```'), { b: 2 })
+  const plan = { plan: '# Plan\n\n```sh\nnpm test\n```', sectors: {} } // fences inside the JSON string
+  assert.deepEqual(parseJson('Here:\n```json\n' + JSON.stringify(plan, null, 2) + '\n```\nDone.'), plan)
   assert.deepEqual(parseJson('Sure: {"approved": true} done'), { approved: true })
   assert.equal(parseJson('no json here'), null)
 })
@@ -91,13 +158,29 @@ test('styx demo runs the full council loop offline', () => {
   const bin = fileURLToPath(new URL('../bin/styx.js', import.meta.url))
   const r = spawnSync(process.execPath, ['--no-warnings', bin, 'demo'], { encoding: 'utf8', timeout: 60e3 })
   assert.equal(r.status, 0, r.stdout + r.stderr)
-  assert.match(r.stdout, /BLOCKED: api\/server.js is in claude's sector/)
-  assert.match(r.stdout, /delivering mail to claude/)
-  assert.match(r.stdout, /round 2: claude working/)
-  const repo = r.stdout.match(/demo repo kept at (\S+)/)[1]
-  const branch = r.stdout.match(/Integration branch: (\S+)/)[1]
-  const files = spawnSync('git', ['ls-tree', '-r', '--name-only', branch], { cwd: repo, encoding: 'utf8' }).stdout.split('\n')
-  assert.deepEqual(files.filter(Boolean).sort(), ['README.md', 'api/server.js', 'tests/api.test.js', 'web/index.html'])
+  const out = r.stdout
+  assert.ok(out.indexOf('claude drafts the plan') < out.indexOf('codex review it'), 'the leader plans before anyone else speaks')
+  assert.match(out, /objections from codex; claude revises the plan/)
+  assert.ok(out.indexOf('plan locked') < out.indexOf('round 1:'), 'nobody works before the plan is locked')
+  assert.match(out, /BLOCKED: api\/server.js is in claude's sector/)
+  assert.match(out, /agy: reverted out-of-sector changes to api\/app.js; forwarded to claude/)
+  assert.match(out, /delivering mail to claude/)
+  assert.match(out, /codex: Your branch conflicts with the others' work in README.md/)
+  assert.match(out, /round 2: codex, claude working/)
+  assert.match(out, /codex left conflict markers; nothing committed/)
+  assert.match(out, /round 3: codex working[\s\S]*approved in round 3/)
+  const repo = out.match(/demo repo kept at (\S+)/)[1]
+  const branch = out.match(/result: branch (\S+)\./)[1]
+  const git = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' })
+  const files = ['README.md', 'api/server.js', 'tests/api.test.js', 'web/index.html']
+  assert.deepEqual(git('ls-tree', '-r', '--name-only', branch).stdout.split('\n').filter(Boolean).sort(), files)
+  assert.equal(git('worktree', 'list').stdout.trim().split('\n').length, 1, 'worktrees are removed after the run')
+  assert.match(git('ls-tree', '-r', '--name-only', branch.replace('integration', 'claude')).stdout, /web\/index.html/, 'rework starts from the merged result')
+  assert.deepEqual(git('show', `${branch}:README.md`).stdout.split('\n').sort(), ['', '# demo', 'Page: web/index.html', 'Tests: tests/api.test.js'], 'codex resolved the conflict keeping both sides')
+  const styx = (...a) => spawnSync(process.execPath, ['--no-warnings', bin, ...a], { cwd: repo, encoding: 'utf8' })
+  assert.match(styx('show').stdout, /api\/server.js/)
+  assert.equal(styx('merge').status, 0)
+  assert.deepEqual(git('ls-files').stdout.split('\n').filter(Boolean).sort(), files, 'the result lands in the user\'s branch')
   fs.rmSync(repo, { recursive: true, force: true })
 })
 
