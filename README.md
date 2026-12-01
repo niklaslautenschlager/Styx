@@ -1,6 +1,6 @@
 # Styx
 
-A local terminal orchestrator that runs **Google Antigravity (`agy`)**, **Anthropic Claude Code (`claude`)**, and **OpenAI Codex (`codex`)** as an engineering council on a single repository—with hard sector boundaries, cross-vendor border permissions, and automated Leader code reviews.
+A local terminal orchestrator that runs **Google Antigravity (`agy`)**, **Anthropic Claude Code (`claude`)**, **OpenAI Codex (`codex`)** and **OpenCode (`opencode`)**, which brings any other model provider (DeepSeek, Qwen, Kimi, GLM, Grok, Mistral, local models...), as an engineering council on a single repository—with hard sector boundaries, cross-vendor border permissions, and automated Leader code reviews.
 
 ## How It Works
 
@@ -12,7 +12,7 @@ A local terminal orchestrator that runs **Google Antigravity (`agy`)**, **Anthro
 
 ## Key Features
 
-- **Native CLI Wrapping:** Spawns official `agy`, `claude`, and `codex` binaries directly—preserving each vendor's built-in subagents, tools, and auth.
+- **Native CLI Wrapping:** Spawns official `agy`, `claude`, `codex` and `opencode` binaries directly—preserving each vendor's built-in subagents, tools, and auth.
 - **Hard Compartment Isolation:** Separate Git worktrees (agents never touch your checkout, not even while planning), a port block per vendor (`$PORT`), and path enforcement via `sectors.yaml` + `grants.json`.
 - **Diplomatic Write Protocol:** Cross-sector edits default to asking the sector owner to apply the change locally (avoiding merge conflicts), or require a write lock that ends with the requester's turn.
 - **Live Terminal UI:** One council-room stream with every vendor's replies and tool calls as they happen, a Border Control feed, and one-keystroke human overrides.
@@ -21,7 +21,12 @@ A local terminal orchestrator that runs **Google Antigravity (`agy`)**, **Anthro
 ## Prerequisites
 
 - **Node.js 22.13+** (uses the built-in `node:sqlite`) & **Git 2.30+**
-- Authenticated local CLIs: `agy`, `claude`, and `codex`
+- At least one authenticated local CLI: `agy`, `claude`, `codex` or `opencode`. Styx seats the installed ones by default.
+  OpenCode uses its configured default model, or the one you pass with `--opencode-model provider/model` (the menu
+  asks); `opencode models` lists them, including free ones without an account.
+- Reasoning level per vendor: `--effort high` for everyone, or `--effort claude=max,codex=low,agy=medium` (levels
+  `low|medium|high|xhigh|max`; the menu asks per vendor). For OpenCode the level is a variant of the model you chose
+  (`--opencode-model provider/model --effort opencode=high`), so it needs an explicit model.
 
 ## Quick Start
 
@@ -61,7 +66,7 @@ limit, visa policy), show, export or merge the latest result, demo, doctor, stat
 session it offers to put the result into this folder or merge it. Every command also works non-interactively.
 
 During a session the output is a council room: each vendor speaks in its own colour and glyph
-(◆ agy, ✻ claude, ◉ codex), tool calls are dimmed one-liners, code blocks are boxed with line numbers and highlighting
+(◆ agy, ✻ claude, ◉ codex, ▣ opencode), tool calls are dimmed one-liners, code blocks are boxed with line numbers and highlighting
 (diffs in green/red), ◈ marks council events, ⊘ border blocks and ⇄ visas. A status line shows who is working.
 Set `NO_COLOR=1` or pipe the output for plain `[vendor] line` logs.
 
@@ -88,6 +93,9 @@ Sandboxing per vendor:
 - `codex` runs in its `workspace-write` sandbox: writes only inside its worktree, no network.
 - `agy` runs with `--dangerously-skip-permissions` and no sandbox. Its `--sandbox` is bypassed by that flag, and without
   it a headless run ends with no answer at the first permission it cannot ask for. The hook still guards its edits.
+- `opencode` has no pre-tool hook (2.x plugins can't intercept tools), so Styx turns the sector map into its permission
+  rules: its file tools can't write into other sectors or outside its worktree. Its shell is unsandboxed, like agy's,
+  and `write_lock` visas aren't available to it (the rules are fixed per turn); `ask_owner` works.
 
 Not built yet:
 

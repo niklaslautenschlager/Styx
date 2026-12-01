@@ -10,6 +10,7 @@ export const WHO = {
   agy: { c: rgb(96, 165, 250), g: '◆' },
   claude: { c: rgb(217, 119, 87), g: '✻' },
   codex: { c: rgb(52, 211, 153), g: '◉' },
+  opencode: { c: rgb(244, 114, 182), g: '▣' },
 }
 const RED = rgb(248, 113, 113), YELLOW = rgb(250, 204, 21), GREEN = rgb(134, 239, 172), ORANGE = rgb(253, 186, 116), LILAC = rgb(196, 181, 253)
 const MAX_CODE = 60
@@ -67,7 +68,7 @@ function block(tag, { lang, lines }) {
 
 function system(tag, text) {
   const w = cols() - 4
-  const chat = tag === 'council' && text.match(/^(agy|claude|codex) -> (\S+): ([\s\S]*)$/)
+  const chat = tag === 'council' && text.match(new RegExp(`^(${Object.keys(WHO).join('|')}) -> (\\S+): ([\\s\\S]*)$`))
   if (chat) { // a vendor speaking in the council room
     const [, from, to, msg] = chat
     write([...header(from, ` ${D}→ ${to}${R}`), ...wrap(msg, w).map((p) => `${WHO[from].c}│${R} ${md(p)}`)])

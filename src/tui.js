@@ -5,7 +5,7 @@ import readline from 'node:readline'
 import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { R, B, D, PURPLE, WHO, rgb, strip } from './render.js'
-import { VENDORS, log, git } from './util.js'
+import { VENDORS, LEVELS, installed, effortOf, log, git } from './util.js'
 import { run, councilDir } from './run.js'
 import { doctor, status, show, exportResult, merge, cleanup, demo } from './commands.js'
 
@@ -70,7 +70,7 @@ async function splash() {
 function select(question, items, { multi = false, initial = 0 } = {}) {
   return new Promise((resolve) => {
     let i = initial, drawn = 0
-    const picked = new Set(multi ? items.map((_, k) => k) : [])
+    const picked = new Set(multi ? items.flatMap((it, k) => it.off ? [] : [k]) : [])
     const pad = Math.max(...items.map((it) => strip(it.label).length)) + 2
     const draw = () => {
       const lines = [`${PURPLE}?${R} ${B}${question}${R}  ${D}${multi ? '↑↓ move · space toggle · enter confirm' : '↑↓ move · enter select · esc back'}${R}`,
@@ -114,7 +114,7 @@ async function ask(question, { def = '', hint = '', required = false } = {}) {
   }
 }
 
-const vendorItem = (v) => ({ label: `${WHO[v].c}${WHO[v].g} ${v}${R}`, value: v })
+const vendorItem = (v) => ({ label: `${WHO[v].c}${WHO[v].g} ${v}${R}`, value: v, ...(installed(v) ? {} : { off: true, hint: 'not installed' }) })
 
 // Integration worktrees start without node_modules, so the default test command installs first.
 function testDefault(repo) {
@@ -131,6 +131,18 @@ async function convene() {
   const goal = await ask('Goal for the council', { required: true })
   const vendors = await select('Who sits on the council?', VENDORS.map(vendorItem), { multi: true })
   if (!vendors) return
+  if (vendors.includes('opencode')) {
+    process.env.STYX_OPENCODE_MODEL = await ask('OpenCode model', { def: process.env.STYX_OPENCODE_MODEL ?? '', hint: process.env.STYX_OPENCODE_MODEL ? '' : '(provider/model, empty: OpenCode\'s default; list: opencode models)' })
+  }
+  for (const v of vendors) {
+    if (v === 'opencode' && !process.env.STYX_OPENCODE_MODEL) continue // a level is a variant of an explicit model
+    const items = [{ label: 'default', hint: 'the CLI\'s own setting', value: '' }, ...LEVELS.map((l) => ({ label: l, value: l }))]
+    const level = v === 'opencode'
+      ? await ask('OpenCode reasoning variant', { def: effortOf(v), hint: effortOf(v) ? '' : '(e.g. high or max; empty: default)' })
+      : await select(`Reasoning level for ${WHO[v].c}${WHO[v].g} ${v}${R}`, items, { initial: Math.max(0, items.findIndex((it) => it.value === effortOf(v))) })
+    if (level === null) return
+    process.env[`STYX_EFFORT_${v.toUpperCase()}`] = level
+  }
   const leader = await select('Council Leader', vendors.map(vendorItem), { initial: Math.max(0, vendors.indexOf('claude')) })
   if (!leader) return
   const def = testDefault(repo)

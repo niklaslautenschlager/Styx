@@ -1,7 +1,23 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { rich, say } from './render.js'
 
-export const VENDORS = ['agy', 'claude', 'codex']
+export const VENDORS = ['agy', 'claude', 'codex', 'opencode']
+export const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
+export const effortOf = (v) => process.env[`STYX_EFFORT_${v.toUpperCase()}`] || ''
+// "--effort high" sets every vendor, "--effort claude=max,codex=low" single ones; OpenCode takes its model's variant names.
+export function setEffort(spec) {
+  for (const part of spec.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const [v, level] = part.includes('=') ? part.split('=').map((s) => s.trim()) : [null, part]
+    if (v && !VENDORS.includes(v)) throw new Error(`--effort: unknown vendor ${v}`)
+    for (const x of v ? [v] : VENDORS) {
+      if (x !== 'opencode' && !LEVELS.includes(level)) { if (v) throw new Error(`--effort: ${x} takes ${LEVELS.join('|')}`); continue }
+      process.env[`STYX_EFFORT_${x.toUpperCase()}`] = level
+    }
+  }
+}
+export const installed = (v) => (process.env.PATH ?? '').split(path.delimiter).some((d) => d && fs.existsSync(path.join(d, v)))
 
 export const git = (args, cwd) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()

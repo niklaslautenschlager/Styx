@@ -16,10 +16,12 @@ export async function doctor() {
   const g = spawnSync('git', ['--version'], { encoding: 'utf8' })
   const gv = g.stdout?.match(/(\d+)\.(\d+)/)
   check('git >= 2.30', !!gv && (+gv[1] > 2 || (+gv[1] === 2 && +gv[2] >= 30)), g.stdout?.trim())
-  for (const v of VENDORS) {
+  const found = VENDORS.filter((v) => {
     const r = spawnSync(v, ['--version'], { encoding: 'utf8', timeout: 20e3 })
-    check(`${v} CLI`, r.status === 0, r.error ? r.error.message : (r.stdout || r.stderr).trim().split('\n')[0])
-  }
+    log('styx', `${r.status === 0 ? 'ok  ' : '--  '} ${v} CLI - ${r.status === 0 ? (r.stdout || r.stderr).trim().split('\n')[0] : 'not installed, can\'t sit on the council'}`)
+    return r.status === 0
+  })
+  check('at least one vendor CLI', found.length > 0)
 
   // Exercise the real hook and MCP server against a throwaway council.
   const council = fs.mkdtempSync(path.join(os.tmpdir(), 'styx-doctor-'))
@@ -140,7 +142,7 @@ export async function demo() {
   process.chdir(dir)
   try {
     return await run('Build a tiny API with a web page and tests', {
-      leader: 'claude', vendors: VENDORS, maxReworks: 2, autoApprove: true,
+      leader: 'claude', vendors: ['agy', 'claude', 'codex'], maxReworks: 2, autoApprove: true,
       testCmd: 'test -f api/server.js && test -f web/index.html && test -f tests/api.test.js',
     })
   } finally { // the TUI keeps running afterwards: don't leave it in fake mode or the temp repo

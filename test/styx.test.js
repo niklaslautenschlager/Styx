@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { extractPaths, shellTargets, verdict } from '../src/guard.js'
 import { ownerOf, allowed } from '../src/sectors.js'
-import { wiring, reader } from '../src/vendors.js'
+import { wiring, reader, openCodeRules } from '../src/vendors.js'
 import { mcpCall } from '../src/mcp.js'
 import { openDb } from '../src/db.js'
 import { parseJson } from '../src/util.js'
@@ -69,6 +69,40 @@ test('sectors accept globs next to prefixes', () => {
   assert.equal(ownerOf('src/api/a.js', s), 'claude')
   assert.equal(allowed('codex', 'src/a.test.js', s, []), true)
   assert.equal(allowed('codex', 'src/a.js', s, [{ vendor: 'codex', paths: ['src/*.js'] }]), true)
+})
+
+test('opencode gets the sector map as path rules, most specific last', () => {
+  const council = fs.mkdtempSync(path.join(os.tmpdir(), 'styx-oc-'))
+  fs.writeFileSync(path.join(council, 'sectors.yaml'), 'claude: [src/]\nopencode: [src/web/, docs]\n')
+  const { edit, external_directory } = openCodeRules('opencode', { council })
+  assert.equal(external_directory, 'deny')
+  assert.deepEqual(Object.entries(edit).slice(0, 7), [['*', 'allow'], ['src/**', 'deny'], ['src', 'deny'], ['docs/**', 'allow'], ['docs', 'allow'], ['src/web/**', 'allow'], ['src/web', 'allow']])
+  assert.equal(edit['.styx-review.md'], 'deny')
+  assert.deepEqual(openCodeRules('opencode', { council, readonly: true }).edit, { '*': 'deny' })
+  fs.rmSync(council, { recursive: true, force: true })
+})
+
+test('--effort sets each CLI\'s own reasoning flag', async () => {
+  const { setEffort } = await import('../src/util.js')
+  const { command } = await import('../src/vendors.js')
+  const council = fs.mkdtempSync(path.join(os.tmpdir(), 'styx-eff-'))
+  fs.writeFileSync(path.join(council, 'sectors.yaml'), '{}\n')
+  spawnSync('git', ['init', '-q'], { cwd: council }) // agy's wiring checks the worktree's tracked files
+  const keep = { ...process.env }
+  try {
+    process.env.STYX_OPENCODE_MODEL = 'opencode/deepseek'
+    setEffort('high,codex=max,opencode=thinking')
+    const args = (v) => command(v, 'consult', 'hi', { council, session: 's', worktree: council }).args.join(' ')
+    assert.match(args('claude'), /--effort high/)
+    assert.match(args('agy'), /--effort high/)
+    assert.match(args('codex'), /model_reasoning_effort="max"/)
+    assert.match(args('opencode'), /-m opencode\/deepseek#thinking/)
+    assert.throws(() => setEffort('claude=turbo'), /claude takes/)
+    assert.throws(() => setEffort('gpt=high'), /unknown vendor/)
+  } finally {
+    process.env = keep
+    fs.rmSync(council, { recursive: true, force: true })
+  }
 })
 
 test('guard speaks both hook dialects and fails closed', () => {
@@ -144,6 +178,17 @@ test('readers turn each CLI stream into prose, dim tool lines and the final answ
     { event: 'result', result: { status: 'SUCCESS', response: 'pong' } },
   ])
   assert.deepEqual(agy, { lines: [['write_file /w/api/x.js', true], ['write_file: denied by pre-tool hook', true], ['pong']], final: 'pong' })
+  // opencode 2.4.2
+  const part = (type, p) => ({ type, sessionID: 's', part: { type: type === 'tool_use' ? 'tool' : type, ...p } })
+  const opencode = feed('opencode', [
+    part('step_start', {}),
+    part('tool_use', { tool: 'write', state: { status: 'error', input: { path: 'api/x.js', content: '1' }, error: 'Permission denied: edit' } }),
+    part('tool_use', { tool: 'execute', state: { status: 'completed', input: { code: 'return await tools.styx.sector_map()' }, output: '{}' } }),
+    part('text', { text: 'pong' }),
+    part('step_finish', { reason: 'stop' }),
+    { type: 'error', error: { type: 'provider.no-route', message: 'Model unavailable: nope/nope' } },
+  ])
+  assert.deepEqual(opencode, { lines: [['write api/x.js', true], ['write: Permission denied: edit', true], ['execute return await tools.styx.sector_map()', true], ['pong'], ['error: Model unavailable: nope/nope', true]], final: 'pong' })
 })
 
 test('parseJson takes the last json block or bare object', () => {
@@ -197,7 +242,7 @@ test('styx run works in a fresh repo without commits', () => {
   git('init', '-q', '-b', 'main')
   const bin = fileURLToPath(new URL('../bin/styx.js', import.meta.url))
   const styx = (...a) => spawnSync(process.execPath, ['--no-warnings', bin, ...a], { cwd: repo, encoding: 'utf8', timeout: 60e3, env: { ...process.env, STYX_FAKE: '1' } })
-  const r = styx('run', 'Build it', '--auto-approve', '--export', '--max-reworks', '2', '--test-cmd', 'test -f api/server.js')
+  const r = styx('run', 'Build it', '--vendors', 'agy,claude,codex', '--auto-approve', '--export', '--max-reworks', '2', '--test-cmd', 'test -f api/server.js')
   assert.equal(r.status, 0, r.stdout + r.stderr)
   assert.ok(fs.existsSync(path.join(repo, 'api/server.js')), 'exported into the folder')
   assert.equal(git('rev-parse', '-q', '--verify', 'HEAD').status, 1, 'the user\'s branch is still unborn')

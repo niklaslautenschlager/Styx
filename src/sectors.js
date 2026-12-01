@@ -3,7 +3,7 @@ import path from 'node:path'
 import YAML from 'yaml'
 
 // A sector entry is a path prefix (dir or file) or a glob such as src/**/*.test.js.
-const norm = (p) => p.replace(/^\.\/+/, '').replace(/\/+$/, '')
+export const norm = (p) => p.replace(/^\.\/+/, '').replace(/\/+$/, '')
 const GLOB = /[*?[\]{}]/
 export const under = (rel, p) => {
   p = norm(p)
