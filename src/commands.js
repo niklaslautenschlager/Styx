@@ -1,0 +1,133 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { git, tryGit, log, VENDORS } from './util.js'
+import { openDb } from './db.js'
+import { wiring } from './vendors.js'
+import { mcpCall, TOOLS } from './mcp.js'
+import { councilDir, run } from './run.js'
+
+export async function doctor() {
+  let ok = true
+  const check = (name, pass, detail = '') => { ok &&= pass; log('styx', `${pass ? 'ok  ' : 'FAIL'} ${name}${detail ? ` - ${detail}` : ''}`) }
+  const [maj, min] = process.versions.node.split('.').map(Number)
+  check('node >= 22.13 (node:sqlite)', maj > 22 || (maj === 22 && min >= 13), process.versions.node)
+  const g = spawnSync('git', ['--version'], { encoding: 'utf8' })
+  const gv = g.stdout?.match(/(\d+)\.(\d+)/)
+  check('git >= 2.30', !!gv && (+gv[1] > 2 || (+gv[1] === 2 && +gv[2] >= 30)), g.stdout?.trim())
+  for (const v of VENDORS) {
+    const r = spawnSync(v, ['--version'], { encoding: 'utf8', timeout: 20e3 })
+    check(`${v} CLI`, r.status === 0, r.error ? r.error.message : (r.stdout || r.stderr).trim().split('\n')[0])
+  }
+
+  // Exercise the real hook and MCP server against a throwaway council.
+  const council = fs.mkdtempSync(path.join(os.tmpdir(), 'styx-doctor-'))
+  try {
+    fs.writeFileSync(path.join(council, 'sectors.yaml'), 'claude: [api/]\ncodex: [tests/]\n')
+    const worktree = path.join(council, 'worktrees/codex')
+    const { guard, mcp } = wiring('codex', { council, session: 'doctor', worktree })
+    const hook = (file) => spawnSync(guard[0], guard.slice(1), { input: JSON.stringify({ tool_name: 'Write', tool_input: { file_path: file }, cwd: worktree }), encoding: 'utf8' })
+    check('border-guard blocks foreign sector', hook('api/x.js').status === 2)
+    check('border-guard allows own sector', hook('tests/x.js').status === 0)
+    const list = await Promise.race([mcpCall(mcp, 'tools/list', {}), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 10e3))])
+    check('MCP bus handshake', list.tools.length === TOOLS.length, list.tools.map((t) => t.name).join(', '))
+  } catch (e) {
+    check('MCP bus handshake', false, e.message)
+  } finally {
+    fs.rmSync(council, { recursive: true, force: true })
+  }
+  const inRepo = tryGit(['rev-parse', '--show-toplevel'])
+  log('styx', inRepo.ok ? `repo: ${inRepo.out}` : 'note: not inside a git repo (styx run needs one)')
+  return ok
+}
+
+export function status() {
+  const { council } = councilDir()
+  if (!fs.existsSync(path.join(council, 'state.db'))) return log('styx', 'no Styx sessions in this repo')
+  const db = openDb(council)
+  for (const s of db.prepare('SELECT * FROM sessions ORDER BY created DESC LIMIT 5').all()) {
+    log('styx', `${s.id}  ${s.status.padEnd(12)} leader=${s.leader}  ${s.goal}`)
+    if (tryGit(['rev-parse', '--verify', '-q', `styx/${s.id}/integration`]).ok) log('styx', `    result: styx/${s.id}/integration (styx show ${s.id} · styx merge ${s.id})`)
+    for (const r of db.prepare('SELECT n, result FROM rounds WHERE session = ? ORDER BY n').all(s.id)) {
+      const x = JSON.parse(r.result)
+      log('styx', `    round ${r.n}: ${x.approved ? 'approved' : `rework ${Object.keys(x.rework).join(', ') || '-'}`}, tests exit ${x.tests}`)
+    }
+    for (const v of db.prepare("SELECT id, vendor, paths, mode FROM visas WHERE session = ? AND status = 'pending'").all(s.id)) {
+      log('border', `    pending visa #${v.id} ${v.vendor} [${v.mode}] ${JSON.parse(v.paths).join(', ')}`)
+    }
+  }
+}
+
+// A session from state.db: the given id, else the latest one.
+function sessionOf(id) {
+  const { repo, council } = councilDir()
+  if (!fs.existsSync(path.join(council, 'state.db'))) throw new Error('no Styx sessions in this repo')
+  const db = openDb(council)
+  const s = id ? db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) : db.prepare('SELECT * FROM sessions ORDER BY id DESC LIMIT 1').get()
+  if (!s) throw new Error(id ? `no session ${id}` : 'no Styx sessions in this repo')
+  const branch = `styx/${s.id}/integration`
+  if (!tryGit(['rev-parse', '--verify', '-q', branch], repo).ok) throw new Error(`${branch} is gone (styx cleanup deletes it)`)
+  return { ...s, repo, branch }
+}
+
+// The council's result: diff stat and full diff against the commit the session started from (git's pager and colours).
+export function show(id) {
+  const s = sessionOf(id)
+  log('styx', `session ${s.id} (${s.status}): ${s.goal}`)
+  log('styx', `${s.branch} vs ${s.base.slice(0, 10)}; styx merge ${s.id} brings it into your branch`)
+  spawnSync('git', ['diff', '--stat', '--patch', s.base, s.branch], { cwd: s.repo, stdio: 'inherit' })
+}
+
+// Brings the result into the current branch: a fast-forward when HEAD is still the session's base.
+export function merge(id) {
+  const s = sessionOf(id)
+  const into = git(['rev-parse', '--abbrev-ref', 'HEAD'], s.repo)
+  const r = tryGit(['merge', '--no-edit', s.branch], s.repo)
+  if (!r.ok) {
+    if (/CONFLICT/.test(r.out)) tryGit(['merge', '--abort'], s.repo) // only our own merge; never abort one the user had going
+    log('styx', `could not merge ${s.branch} into ${into}:\n${r.out.trim()}`)
+    return false
+  }
+  log('styx', `merged ${s.branch} into ${into}: the council's work is now in your checkout`)
+  return true
+}
+
+export function cleanup() {
+  const { repo, council } = councilDir()
+  const dir = path.join(council, 'worktrees')
+  for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    const r = tryGit(['worktree', 'remove', '--force', path.join(dir, name)], repo)
+    if (!r.ok) fs.rmSync(path.join(dir, name), { recursive: true, force: true })
+    log('styx', `removed worktree ${name}`)
+  }
+  tryGit(['worktree', 'prune'], repo)
+  const branches = git(['for-each-ref', '--format=%(refname:short)', 'refs/heads/styx/'], repo).split('\n').filter(Boolean)
+  for (const b of branches) {
+    const r = tryGit(['branch', '-D', b], repo)
+    log('styx', r.ok ? `deleted branch ${b}` : `kept ${b}: ${r.out.trim()}`)
+  }
+  log('styx', 'state.db, plan.md and sectors.yaml are kept in .council/')
+}
+
+export async function demo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'styx-demo-'))
+  git(['init', '-q', '-b', 'main'], dir)
+  fs.writeFileSync(path.join(dir, 'README.md'), '# demo\n')
+  git(['add', '.'], dir)
+  git(['-c', 'user.name=Styx', '-c', 'user.email=styx@localhost', 'commit', '-qm', 'init'], dir)
+  log('styx', `offline demo in ${dir} (fake agents, no API calls)`)
+  const cwd = process.cwd()
+  process.env.STYX_FAKE = '1'
+  process.chdir(dir)
+  try {
+    return await run('Build a tiny API with a web page and tests', {
+      leader: 'claude', vendors: VENDORS, maxReworks: 2, autoApprove: true,
+      testCmd: 'test -f api/server.js && test -f web/index.html && test -f tests/api.test.js',
+    })
+  } finally { // the TUI keeps running afterwards: don't leave it in fake mode or the temp repo
+    delete process.env.STYX_FAKE
+    process.chdir(cwd)
+    log('styx', `demo repo kept at ${dir}`)
+  }
+}

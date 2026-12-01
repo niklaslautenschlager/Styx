@@ -1,0 +1,118 @@
+// Council-room renderer for terminals: one message block per speaker, boxed + highlighted code, a live status line.
+const out = process.stdout
+export const rich = !!out.isTTY && !process.env.NO_COLOR
+
+export const rgb = (r, g, b) => `\x1b[38;2;${r};${g};${b}m`
+export const R = '\x1b[0m', B = '\x1b[1m', D = '\x1b[2m'
+export const PURPLE = rgb(168, 85, 247)
+// Glyph + colour per vendor, so speakers stay distinct even without colour.
+export const WHO = {
+  agy: { c: rgb(96, 165, 250), g: '◆' },
+  claude: { c: rgb(217, 119, 87), g: '✻' },
+  codex: { c: rgb(52, 211, 153), g: '◉' },
+}
+const RED = rgb(248, 113, 113), YELLOW = rgb(250, 204, 21), GREEN = rgb(134, 239, 172), ORANGE = rgb(253, 186, 116), LILAC = rgb(196, 181, 253)
+const MAX_CODE = 60
+const FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+
+const cols = () => Math.max(40, out.columns || 80)
+export const strip = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\t/g, '  ')
+
+let last = null, status = '', spin = 0, timer = null
+const fence = {} // speaker -> { lang, lines } while inside a ``` block
+const busy = new Set()
+
+// Prints above the status line, then redraws it.
+const write = (lines) => out.write('\r\x1b[2K' + lines.map((l) => l + '\n').join('') + status)
+
+export function wrap(s, w) {
+  const res = []
+  while (s.length > w) {
+    let i = s.lastIndexOf(' ', w)
+    if (i < w / 2) i = w
+    res.push(s.slice(0, i))
+    s = s.slice(i).replace(/^ /, '')
+  }
+  res.push(s)
+  return res
+}
+
+const md = (s) => s
+  .replace(/^#{1,6} (.*)$/, `${B}$1${R}`)
+  .replace(/^(\s*)[-*] /, '$1• ')
+  .replace(/\*\*([^*]+)\*\*/g, `${B}$1${R}`)
+  .replace(/`([^`]+)`/g, `${LILAC}$1${R}`)
+
+const KW = 'const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|import|from|export|default|class|extends|new|async|await|try|catch|finally|throw|def|lambda|self|elif|pass|with|as|in|of|not|and|or|fn|pub|struct|impl|use|mod|match|enum|type|interface|package|func|defer|true|false|null|undefined|None|True|False|nil'
+export function hl(s, lang = '') {
+  if (/^(diff|patch)$/.test(lang)) return (s[0] === '+' ? GREEN : s[0] === '-' ? RED : s.startsWith('@@') ? LILAC : '') + s + R
+  const hash = /^(py|python|sh|bash|zsh|shell|console|yaml|yml|toml|rb|ruby)$/.test(lang) ? '|#.*$' : ''
+  const re = new RegExp(`(\\/\\/.*$${hash}|\\/\\*.*?\\*\\/)|("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|\`(?:[^\`\\\\]|\\\\.)*\`)|(\\b\\d+(?:\\.\\d+)?\\b)|\\b(${KW})\\b`, 'g')
+  return s.replace(re, (m, c, str, n) => (c ? D : str ? GREEN : n ? ORANGE : LILAC) + m + R)
+}
+
+const header = (tag, extra = '') => ['', `${WHO[tag].c}${B}${WHO[tag].g} ${tag}${R}${extra}`]
+
+function block(tag, { lang, lines }) {
+  const bar = `${WHO[tag].c}│${R} `, w = Math.min(cols(), 110) - 10, nw = String(Math.min(lines.length, MAX_CODE)).length
+  const res = last === tag ? [] : header(tag)
+  last = tag
+  res.push(`${bar}${D}╭─ ${lang || 'code'} ${'─'.repeat(Math.max(0, w - lang.length))}${R}`)
+  lines.slice(0, MAX_CODE).forEach((l, i) => wrap(l, w).forEach((piece, j) =>
+    res.push(`${bar}${D}│ ${(j ? '' : String(i + 1)).padStart(nw)}${R}  ${hl(piece, lang)}`)))
+  if (lines.length > MAX_CODE) res.push(`${bar}${D}│ … ${lines.length - MAX_CODE} more lines${R}`)
+  res.push(`${bar}${D}╰${'─'.repeat(w + 3)}${R}`)
+  write(res)
+}
+
+function system(tag, text) {
+  const w = cols() - 4
+  const chat = tag === 'council' && text.match(/^(agy|claude|codex) -> (\S+): ([\s\S]*)$/)
+  if (chat) { // a vendor speaking in the council room
+    const [, from, to, msg] = chat
+    write([...header(from, ` ${D}→ ${to}${R}`), ...wrap(msg, w).map((p) => `${WHO[from].c}│${R} ${md(p)}`)])
+  } else if (tag === 'council') write(['', ...wrap(text, w).map((p, i) => `${PURPLE}${B}${i ? ' ' : '◈'}${R} ${PURPLE}${p}${R}`)])
+  else if (tag === 'border') {
+    const visa = /^#\d+|^visa #/.test(text)
+    write(wrap(text, w).map((p, i) => `${visa ? YELLOW : RED}${i ? ' ' : visa ? '⇄' : '⊘'} ${p}${R}`))
+  } else write(wrap(text, w).map((p) => `${D}· ${p}${R}`))
+  last = null
+}
+
+export function say(tag, text, err = false) {
+  text = strip(String(text))
+  if (!WHO[tag]) return system(tag, text)
+  const open = fence[tag]
+  if (!err && /^\s*```/.test(text)) {
+    if (open) { delete fence[tag]; return block(tag, open) }
+    fence[tag] = { lang: text.trim().slice(3).trim(), lines: [] }
+    return
+  }
+  if (open && !err) return void open.lines.push(text)
+  const res = last === tag ? [] : header(tag)
+  last = tag
+  for (const p of wrap(text, cols() - 4)) res.push(`${WHO[tag].c}│${R} ${err ? D + p + R : md(p)}`)
+  write(res)
+}
+
+// An agent exited: flush a code block it never closed.
+export function endTurn(tag) {
+  if (rich && fence[tag]) { block(tag, fence[tag]); delete fence[tag] }
+}
+
+function drawStatus() {
+  const who = [...busy].map((v) => `${WHO[v].c}${WHO[v].g} ${v}${R}`).join('  '), hint = 'working · a/d visa · q quit'
+  // One row only: a wrapped status line can't be cleared with \r\x1b[2K.
+  status = busy.size
+    ? `${PURPLE}${FRAMES[spin++ % FRAMES.length]}${R} ${who}${strip(who).length + hint.length + 4 < cols() ? `  ${D}${hint}${R}` : ''}`
+    : ''
+  out.write('\r\x1b[2K' + status)
+}
+
+export function setBusy(v, on) {
+  if (!rich) return
+  on ? busy.add(v) : busy.delete(v)
+  if (busy.size && !timer) timer = setInterval(drawStatus, 80)
+  if (!busy.size) { clearInterval(timer); timer = null }
+  drawStatus()
+}

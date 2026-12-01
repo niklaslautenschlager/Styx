@@ -1,0 +1,64 @@
+// Offline stand-in for agy/claude/codex used by `styx demo`: same process contract, zero API cost.
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { mcpCall } from './mcp.js'
+
+const [v, role, prompt] = process.argv.slice(2)
+const round = Number(process.env.STYX_ROUND) || 1
+const FILES = { agy: 'web/index.html', claude: 'api/server.js', codex: 'tests/api.test.js' }
+const json = (o) => console.log('```json\n' + JSON.stringify(o, null, 2) + '\n```')
+
+if (role === 'plan') {
+  console.log(prompt.includes('Objections') ? 'Fair point from codex; tests/ stays read-only on api/.' : 'Drafting: web/, api/ and tests/.')
+  json({
+    plan: '# Plan\n\n- agy: static page in web/\n- claude: HTTP API in api/\n- codex: tests in tests/\n\n```sh\nnpm test\n```',
+    sectors: { agy: ['web/'], claude: ['api/'], codex: ['tests/'] },
+    tasks: { agy: 'Build web/index.html', claude: 'Build api/server.js', codex: 'Write tests/api.test.js' },
+  })
+}
+
+if (role === 'consult') {
+  json(v === 'codex'
+    ? { agree: false, objections: 'tests/ must import the API; claude should export the app from api/server.js.' }
+    : { agree: true, objections: '' })
+}
+
+if (role === 'review') {
+  json(round < 2
+    ? { approved: false, summary: 'Solid start; the API lacks a health route.', rework: { claude: 'Add a /health route to api/server.js.' } }
+    : { approved: true, summary: 'All sectors integrate and tests pass.', rework: {} })
+}
+
+if (role === 'exec') {
+  fs.mkdirSync(path.dirname(FILES[v]), { recursive: true })
+  fs.appendFileSync(FILES[v], `// ${v}, round ${round}\n`)
+  console.log(`Edited \`${FILES[v]}\`:`)
+  console.log(v === 'agy' ? '```html\n<h1>Styx</h1>\n<script src="/api/app.js"></script>\n```'
+    : v === 'claude' ? '```js\n// the API\nexport const app = (req, res) => res.end(JSON.stringify({ ok: true, round: ' + round + ' }))\n```'
+    : '```diff\n+import { app } from "../api/server.js"\n+test("ok", () => assert.ok(app))\n-// TODO\n```')
+  const fresh = round === 1 && !prompt.includes('Council messages')
+  // README.md is in no sector: agy and codex both add a line, so codex's branch conflicts at integration.
+  if (fresh && v !== 'claude') fs.appendFileSync('README.md', v === 'agy' ? 'Page: web/index.html\n' : 'Tests: tests/api.test.js\n')
+  if (prompt.includes('conflict markers') && round >= 3) { // ignores the conflict once, then keeps both sides
+    fs.writeFileSync('README.md', fs.readFileSync('README.md', 'utf8').replace(/^(<<<<<<<|=======|>>>>>>>).*\n/gm, ''))
+    console.log('Resolved the README.md conflict, keeping both lines.')
+  }
+  if (v === 'agy' && fresh) {
+    // A shell write the hook can't see: Styx must revert it after the turn and forward it to claude.
+    fs.mkdirSync('api', { recursive: true })
+    fs.writeFileSync('api/app.js', 'export const page = true\n')
+    console.log('$ echo "export const page = true" > api/app.js')
+  }
+  if (v === 'codex' && round === 1) {
+    const guard = JSON.parse(process.env.STYX_GUARD)
+    const patch = '*** Begin Patch\n*** Update File: api/server.js\n*** End Patch'
+    const r = spawnSync(guard[0], guard.slice(1), { input: JSON.stringify({ tool_name: 'apply_patch', tool_input: { command: patch }, cwd: process.cwd() }), encoding: 'utf8' })
+    console.log(`apply_patch api/server.js -> border-guard exit ${r.status}: ${r.stderr}`)
+    const res = await mcpCall(JSON.parse(process.env.STYX_MCP), 'tools/call', {
+      name: 'request_visa', arguments: { paths: ['api/server.js'], purpose: 'export the app so tests can import it', mode: 'ask_owner' },
+    })
+    console.log(`request_visa -> ${res.content[0].text}`)
+  }
+  console.log(`summary: ${v} done`)
+}
