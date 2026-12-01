@@ -82,7 +82,7 @@ export function show(id) {
 // Brings the result into the current branch: a fast-forward when HEAD is still the session's base.
 export function merge(id) {
   const s = sessionOf(id)
-  const into = git(['rev-parse', '--abbrev-ref', 'HEAD'], s.repo)
+  const into = git(['branch', '--show-current'], s.repo) || 'HEAD'
   const r = tryGit(['merge', '--no-edit', s.branch], s.repo)
   if (!r.ok) {
     if (/CONFLICT/.test(r.out)) tryGit(['merge', '--abort'], s.repo) // only our own merge; never abort one the user had going
@@ -90,6 +90,24 @@ export function merge(id) {
     return false
   }
   log('styx', `merged ${s.branch} into ${into}: the council's work is now in your checkout`)
+  return true
+}
+
+// Writes the result into the folder as plain uncommitted files: no commit, no branch switch. All or nothing, so
+// files you changed yourself are never overwritten.
+export function exportResult(id) {
+  const s = sessionOf(id)
+  const patch = spawnSync('git', ['diff', '--binary', s.base, s.branch], { cwd: s.repo }).stdout
+  if (!patch.length) return log('styx', `session ${s.id} changed nothing`), true
+  const apply = (...a) => spawnSync('git', ['apply', ...a], { cwd: s.repo, input: patch, encoding: 'utf8' })
+  if (apply('--reverse', '--check').status === 0) return log('styx', `session ${s.id}'s result is already in ${s.repo}`), true
+  const r = apply()
+  if (r.status) {
+    log('styx', `could not export session ${s.id}; nothing was written:\n${r.stderr.trim()}\n` +
+      'Some of those files differ from where the council started (your own edits?). Commit or stash them, or use styx merge.')
+    return false
+  }
+  log('styx', `session ${s.id}'s result is now in ${s.repo} (uncommitted):\n${spawnSync('git', ['diff', '--stat', s.base, s.branch], { cwd: s.repo, encoding: 'utf8' }).stdout.trimEnd()}`)
   return true
 }
 

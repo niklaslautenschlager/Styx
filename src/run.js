@@ -129,8 +129,10 @@ export async function run(goal, { leader, vendors, testCmd, maxReworks, autoAppr
   ensureExcludes(repo)
   const db = openDb(council)
   const session = new Date().toISOString().replace(/\D/g, '').slice(0, 14)
-  const base = git(['rev-parse', 'HEAD'], repo)
-  if (git(['status', '--porcelain'], repo)) log('styx', 'warning: uncommitted changes in the repo are not included; the council starts from HEAD')
+  // A repo without commits gets an empty root commit to start from; the user's branch is left unborn.
+  const head = tryGit(['rev-parse', '-q', '--verify', 'HEAD'], repo)
+  const base = head.ok ? head.out : git([...ID, 'commit-tree', git(['mktree'], repo), '-m', 'styx: empty start'], repo)
+  if (git(['status', '--porcelain'], repo)) log('styx', `warning: uncommitted changes in the repo are not included; the council starts from ${head.ok ? 'HEAD' : 'an empty folder (no commits yet)'}`)
   db.prepare('INSERT INTO sessions(id, goal, leader, base, status) VALUES (?, ?, ?, ?, ?)').run(session, goal, leader, base, 'deliberating')
   const setStatus = (s) => db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run(s, session)
   const branch = (v) => `styx/${session}/${v}`
@@ -345,8 +347,8 @@ export async function run(goal, { leader, vendors, testCmd, maxReworks, autoAppr
       tryGit(['worktree', 'prune'], repo)
     }
     if (rounds) {
-      const into = tryGit(['rev-parse', '--abbrev-ref', 'HEAD'], repo).out
-      log('council', `result: branch ${branch('integration')}. styx show ${session} to read it, styx merge ${session} to bring it into ${into}`)
+      const into = git(['branch', '--show-current'], repo) || 'HEAD'
+      log('council', `result: branch ${branch('integration')}. styx show ${session} to read it, styx export ${session} to put the files in this folder, styx merge ${session} to merge it into ${into}`)
     }
   }
 }

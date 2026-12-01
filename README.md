@@ -8,7 +8,7 @@ A local terminal orchestrator that runs **Google Antigravity (`agy`)**, **Anthro
 2. **Execute** — Each vendor runs concurrently in its own Git worktree and spawns native subagents freely inside its assigned sector.
 3. **Cross Borders** — A `PreToolUse` hook (`border-guard`) blocks edits outside a vendor's sector, including common shell writes. To access another compartment, an agent requests a visa via MCP stating its exact paths and purpose. Anything that still slips across is reverted after the turn and forwarded to the owner as a change request.
 4. **Review & Rework** — Once all sectors submit, Styx merges the branches into an integration branch, runs tests, and has the Council Leader review the diff. Failing sectors loop back for targeted rework, starting from the merged result so they see each other's work; merge conflicts go back to their vendor to resolve.
-5. **Deliver** — `styx show` prints the result and `styx merge` brings it into your branch. The worktrees are removed; the branches stay.
+5. **Deliver** — `styx show` prints the result; `styx export` puts the finished files into your folder (uncommitted, no git needed) or `styx merge` merges it into your branch. The worktrees are removed; the branches stay.
 
 ## Key Features
 
@@ -45,16 +45,20 @@ styx run "Build a REST API with auth and a React dashboard" \
   --test-cmd "npm ci && npm test" \
   --max-reworks 3
 
-# Read the result, then bring it into your current branch
+# Read the result, then get it onto your machine
 styx show
-styx merge
+styx export   # the files land in this folder, uncommitted
+styx merge    # or: a git merge into your current branch
+
+# Or have it exported as soon as the Leader approves
+styx run "Build a CLI todo app" --export
 ```
 
 ## Terminal UI
 
 Run `styx` with no arguments for the menu: convene the council (goal, members, leader, test command, rework
-limit, visa policy), show or merge the latest result, demo, doctor, status or cleanup. After an approved session it
-offers to merge the result. Every command also works non-interactively.
+limit, visa policy), show, export or merge the latest result, demo, doctor, status or cleanup. After an approved
+session it offers to put the result into this folder or merge it. Every command also works non-interactively.
 
 During a session the output is a council room: each vendor speaks in its own colour and glyph
 (◆ agy, ✻ claude, ◉ codex), tool calls are dimmed one-liners, code blocks are boxed with line numbers and highlighting
@@ -76,7 +80,7 @@ Set `NO_COLOR=1` or pipe the output for plain `[vendor] line` logs.
 Working, and run live against `agy`, `claude` and `codex`: leader draft → member objections → locked
 `plan.md`/`sectors.yaml` → one worktree per vendor → `border-guard` hook + `styx` MCP bus (`request_visa`,
 `send_message`, `read_messages`, `sector_map`) → post-turn sector check → integration branch → tests → Leader review →
-targeted rework → `styx show` / `styx merge`.
+targeted rework → `styx show` / `styx export` / `styx merge`.
 
 Sandboxing per vendor:
 
@@ -101,7 +105,8 @@ Known limits:
   `--test-cmd "npm ci && npm test"` (the menu suggests that when `package.json` has a test script).
 - In round 1 each vendor sees only its own sector's work (the others' arrives at integration), so it can't run the
   whole test suite yet; rework rounds start from the merged result.
-- Styx never merges into your branch on its own; `styx merge` (or the menu) does it when you say so.
+- Styx never touches your checkout on its own; `styx export`, `styx merge`, `--export` or the menu do it when you say so.
+  Export writes nothing if any of its files differ from where the council started (e.g. your own uncommitted edits).
 
 ## Cleanup
 

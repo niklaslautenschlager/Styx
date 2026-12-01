@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { R, B, D, PURPLE, WHO, rgb, strip } from './render.js'
 import { VENDORS, log, git } from './util.js'
 import { run, councilDir } from './run.js'
-import { doctor, status, show, merge, cleanup, demo } from './commands.js'
+import { doctor, status, show, exportResult, merge, cleanup, demo } from './commands.js'
 
 const out = process.stdout, stdin = process.stdin
 const GREEN = rgb(134, 239, 172)
@@ -143,14 +143,17 @@ async function convene() {
   ])
   if (autoApprove === null) return
   if (!(await run(goal, { leader, vendors, testCmd: testCmd || undefined, maxReworks, autoApprove }))) return
-  const into = git(['rev-parse', '--abbrev-ref', 'HEAD'], repo)
-  const now = await select(`Bring the result into ${into}?`, [
-    { label: 'Merge now', hint: 'styx merge', value: 'merge' },
-    { label: 'Show the diff first', hint: 'styx show, then merge', value: 'show' },
-    { label: 'Not now', hint: 'Merge result in this menu later', value: null },
-  ])
-  if (now === 'show') show()
-  if (now) merge()
+  const into = git(['branch', '--show-current'], repo) || 'HEAD'
+  for (;;) {
+    const now = await select('Get the result', [
+      { label: 'Into this folder', hint: 'styx export: plain files, nothing committed', value: 'export' },
+      { label: `Merge into ${into}`, hint: 'styx merge: a git merge', value: 'merge' },
+      { label: 'Show the diff first', hint: 'styx show', value: 'show' },
+      { label: 'Not now', hint: 'Export or Merge result in this menu later', value: null },
+    ])
+    if (now !== 'show') return now === 'export' ? exportResult() : now && merge()
+    show()
+  }
 }
 
 const MENU = [
@@ -158,6 +161,7 @@ const MENU = [
   { label: 'Demo', hint: 'offline simulation, no API cost', value: demo },
   { label: 'Doctor', hint: 'check CLIs, git, border-guard, MCP bus', value: doctor },
   { label: 'Show result', hint: 'diff of the latest session', value: () => show() },
+  { label: 'Export result', hint: 'put the latest result into this folder, uncommitted', value: () => exportResult() },
   { label: 'Merge result', hint: 'merge the latest session into your branch', value: () => merge() },
   { label: 'Status', hint: 'recent sessions and pending visas', value: status },
   { label: 'Cleanup', hint: 'remove worktrees and styx/* branches', value: cleanup },
