@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { git, tryGit, log, VENDORS } from './util.js'
 import { openDb } from './db.js'
 import { wiring } from './vendors.js'
@@ -119,6 +120,28 @@ export function exportResult(id) {
     return false
   }
   log('styx', `session ${s.id}'s result is now in ${s.repo} (uncommitted):\n${spawnSync('git', ['diff', '--stat', s.base, s.branch], { cwd: s.repo, encoding: 'utf8' }).stdout.trimEnd()}`)
+  return true
+}
+
+// Updates this Styx install (a git clone) to the newest commit of its branch; npm install only when dependencies changed.
+export function update() {
+  const home = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
+  const top = tryGit(['rev-parse', '--show-toplevel'], home)
+  if (!top.ok || path.resolve(top.out) !== home) {
+    log('styx', `${home} is not a git clone, so it can't update itself. Reinstall: git clone https://github.com/niklaslautenschlager/Styx`)
+    return false
+  }
+  if (git(['status', '--porcelain', '--untracked-files=no'], home)) return log('styx', `${home} has local changes; commit or stash them, then update`), false
+  const before = git(['rev-parse', 'HEAD'], home)
+  const r = tryGit(['pull', '--ff-only', '-q'], home)
+  if (!r.ok) return log('styx', `update failed:\n${r.out.trim()}`), false
+  const after = git(['rev-parse', 'HEAD'], home)
+  if (before === after) return log('styx', `already up to date (${after.slice(0, 7)})`), true
+  if (git(['diff', '--name-only', before, after, '--', 'package.json', 'package-lock.json'], home)) {
+    log('styx', 'dependencies changed: npm install')
+    if (spawnSync('npm', ['install', '--no-fund', '--no-audit'], { cwd: home, stdio: 'inherit' }).status) return log('styx', `npm install failed; run it in ${home}`), false
+  }
+  log('styx', `updated ${before.slice(0, 7)} -> ${after.slice(0, 7)}:\n${git(['log', '--oneline', '--no-decorate', `${before}..${after}`], home)}`)
   return true
 }
 
