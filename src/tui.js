@@ -3,7 +3,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import { spawnSync } from 'node:child_process'
-import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { R, B, D, PURPLE, WHO, rgb, strip } from './render.js'
 import { VENDORS, LEVELS, installed, effortOf, log, git } from './util.js'
@@ -42,7 +41,7 @@ function keys(handler) {
   stdin.setRawMode(true)
   stdin.resume()
   const h = (s, k = {}) => {
-    if (k.ctrl && k.name === 'c') { out.write('\x1b[?25h\n'); process.exit(130) }
+    if (k.ctrl && k.name === 'c') { out.write('\x1b[?25h\x1b[?2004l\n'); process.exit(130) }
     handler(s, k)
   }
   stdin.on('keypress', h)
@@ -108,14 +107,42 @@ function select(question, items, { multi = false, initial = 0 } = {}) {
   })
 }
 
-async function ask(question, { def = '', hint = '', required = false } = {}) {
-  for (;;) {
-    const rl = createInterface({ input: stdin, output: out })
-    rl.on('SIGINT', () => { rl.close(); out.write('\n'); process.exit(130) })
-    const a = (await rl.question(`${PURPLE}?${R} ${B}${question}${R}${hint || def ? ` ${D}${hint || `(${def})`}${R}` : ''} ${PURPLE}›${R} `)).trim()
-    rl.close()
-    if (a || !required) return a || def
-  }
+// Text prompt that takes a paste whole, like the vendor CLIs: readline would submit at the paste's first newline and
+// feed the rest to the next questions. A multi-line or long paste shows as [Pasted text #1 +12 lines] and is expanded
+// on enter. Editing is type, backspace (a placeholder goes at once) and ctrl+u.
+const PASTED = /\[Pasted text #(\d+) [^\]]*\]/g
+export function ask(question, { def = '', hint = '', required = false } = {}) {
+  return new Promise((resolve) => {
+    const head = `${PURPLE}?${R} ${B}${question}${R}${hint || def ? ` ${D}${hint || `(${def})`}${R}` : ''} ${PURPLE}›${R} `
+    const pastes = []
+    let text = '', paste = null, rows = 1
+    const draw = () => {
+      out.write((rows > 1 ? `\x1b[${rows - 1}A` : '') + `\r\x1b[0J${head}${text}`)
+      rows = Math.max(1, Math.ceil((strip(head).length + text.length) / Math.max(1, out.columns || 80)))
+    }
+    out.write('\x1b[?2004h') // bracketed paste: the terminal marks where a paste starts and ends
+    draw()
+    const done = keys((s, k) => {
+      if (k.name === 'paste-start') return void (paste = '')
+      if (k.name === 'paste-end') {
+        const t = paste.replace(/\r\n?/g, '\n'), lines = t.split('\n').length
+        paste = null
+        if (lines > 1 || t.length > 200) text += `[Pasted text #${pastes.push(t)} ${lines > 1 ? `+${lines} lines` : `${t.length} chars`}]`
+        else text += t
+      } else if (paste !== null) return void (paste += s ?? '')
+      else if (k.name === 'return' || k.name === 'enter') {
+        const a = text.replace(PASTED, (m, n) => pastes[n - 1] ?? m).trim()
+        if (a || !required) {
+          done()
+          out.write('\x1b[?2004l\n')
+          return resolve(a || def)
+        }
+      } else if (k.name === 'backspace') text = text.replace(/\[Pasted text #\d+ [^\]]*\]$|[\s\S]$/, '')
+      else if (k.ctrl && k.name === 'u') text = ''
+      else if (s && !k.ctrl && !k.meta && s >= ' ') text += s
+      draw()
+    })
+  })
 }
 
 const vendorItem = (v) => ({ label: `${WHO[v].c}${WHO[v].g} ${v}${R}`, value: v, ...(installed(v) ? {} : { off: true, hint: 'not installed' }) })

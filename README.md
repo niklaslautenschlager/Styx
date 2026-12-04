@@ -70,6 +70,9 @@ leader, test command, rework limit, visa policy), the latest result (show, expor
 cleanup. After an approved session it offers to put the result into this folder or merge it. Every command also works
 non-interactively.
 
+Long goals can be pasted into the goal prompt whole: like in the vendor CLIs, a multi-line or long paste shows as
+`[Pasted text #1 +42 lines]` and is sent in full when you press Enter (backspace removes it, ctrl+u clears the line).
+
 During a session the output is split into tabs. The **council room** (`0`) holds planning, objections, reviews, mail and
 border events. Each member has its own **hall** (`1`..`n`), where its coding turns stream. `Tab` cycles through them.
 Each vendor speaks in its own colour and glyph (◆ agy, ✻ claude, ◉ codex, ▣ opencode). Tool calls are dimmed one-liners,
