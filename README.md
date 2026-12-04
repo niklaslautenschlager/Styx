@@ -136,3 +136,12 @@ styx status
 # Remove temporary worktrees and integration branches
 styx cleanup
 ```
+
+## Updating
+
+```bash
+styx update   # git pull in the Styx clone, npm install when dependencies changed
+```
+
+It updates to the newest commit of the branch your clone is on (`main` for a normal install) and refuses if that clone
+has local changes.
