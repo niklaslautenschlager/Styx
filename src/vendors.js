@@ -45,7 +45,7 @@ export function openCodeRules(v, { council, readonly }) {
   return { edit, external_directory: 'deny' }
 }
 
-// role: plan | consult | review are read-only; exec edits inside the vendor's worktree.
+// role: ping | plan | consult | review are read-only; exec edits inside the vendor's worktree. ping runs in a temp dir.
 export function command(v, role, prompt, ctx) {
   const readonly = role !== 'exec'
   const { guard, guardCmd, mcp } = wiring(v, { ...ctx, readonly })
@@ -78,7 +78,7 @@ export function command(v, role, prompt, ctx) {
     }
   }
   if (v === 'agy') {
-    install(ctx.worktree, guardCmd, mcp)
+    if (role !== 'ping') install(ctx.worktree, guardCmd, mcp)
     // Not --mode plan: it answers with a pointer to a plan artifact instead of the reply. Not --sandbox: headless agy
     // ends the turn with no answer on the first permission it can't ask for. Read-only roles rely on the --readonly guard.
     return { cmd: 'agy', args: ['-p', prompt, '--output-format', 'stream-json', '--dangerously-skip-permissions', ...(effort ? ['--effort', effort] : [])] }

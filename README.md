@@ -4,6 +4,10 @@ A local terminal orchestrator that runs **Google Antigravity (`agy`)**, **Anthro
 
 ## How It Works
 
+The full walkthrough (stages, roles, border layers, MCP bus, files) is in [docs/how-it-works.md](docs/how-it-works.md).
+
+0. **Check** — Every member must answer a one-line prompt first. One that isn't logged in, is out of usage or has an
+   OpenCode model that doesn't exist stops the run before anything is created. The menu drops it before you pick the Leader.
 1. **Deliberate** — The Council Leader inspects the repo read-only and drafts `plan.md` and `sectors.yaml`. The other members review the draft read-only and raise objections; the Leader revises and locks the plan. Nobody writes code before that.
 2. **Execute** — Each vendor runs concurrently in its own Git worktree and spawns native subagents freely inside its assigned sector.
 3. **Cross Borders** — A `PreToolUse` hook (`border-guard`) blocks edits outside a vendor's sector, including common shell writes. To access another compartment, an agent requests a visa via MCP stating its exact paths and purpose. Anything that still slips across is reverted after the turn and forwarded to the owner as a change request.
@@ -23,7 +27,7 @@ A local terminal orchestrator that runs **Google Antigravity (`agy`)**, **Anthro
 - **Node.js 22.13+** (uses the built-in `node:sqlite`) & **Git 2.30+**
 - At least one authenticated local CLI: `agy`, `claude`, `codex` or `opencode`. Styx seats the installed ones by default.
   OpenCode uses its configured default model, or the one you pass with `--opencode-model provider/model` (the menu
-  asks); `opencode models` lists them, including free ones without an account.
+  lists `opencode models` to pick from, including free ones without an account).
 - Reasoning level per vendor: `--effort high` for everyone, or `--effort claude=max,codex=low,agy=medium` (levels
   `low|medium|high|xhigh|max`; the menu asks per vendor). For OpenCode the level is a variant of the model you chose
   (`--opencode-model provider/model --effort opencode=high`), so it needs an explicit model.
@@ -61,19 +65,23 @@ styx run "Build a CLI todo app" --export
 
 ## Terminal UI
 
-Run `styx` with no arguments for the menu: convene the council (goal, members, leader, test command, rework
-limit, visa policy), show, export or merge the latest result, demo, doctor, status or cleanup. After an approved
-session it offers to put the result into this folder or merge it. Every command also works non-interactively.
+Run `styx` with no arguments for the menu: convene the council (goal, members, OpenCode model, reasoning level,
+leader, test command, rework limit, visa policy), the latest result (show, export or merge), status, doctor, demo or
+cleanup. After an approved session it offers to put the result into this folder or merge it. Every command also works
+non-interactively.
 
-During a session the output is a council room: each vendor speaks in its own colour and glyph
-(◆ agy, ✻ claude, ◉ codex, ▣ opencode), tool calls are dimmed one-liners, code blocks are boxed with line numbers and highlighting
-(diffs in green/red), ◈ marks council events, ⊘ border blocks and ⇄ visas. A status line shows who is working.
+During a session the output is split into tabs. The **council room** (`0`) holds planning, objections, reviews, mail and
+border events. Each member has its own **hall** (`1`..`n`), where its coding turns stream. `Tab` cycles through them.
+Each vendor speaks in its own colour and glyph (◆ agy, ✻ claude, ◉ codex, ▣ opencode). Tool calls are dimmed one-liners,
+and code blocks are boxed with line numbers and highlighting (diffs in green/red). ◈ marks council events, ⊘ border
+blocks and ⇄ visas. The status line shows who is working and for how long, and every turn ends with its duration.
 Set `NO_COLOR=1` or pipe the output for plain `[vendor] line` logs.
 
 ## TUI Hotkeys
 
 | Key | Action |
 | :--- | :--- |
+| `0` / `1`..`n` / `Tab` | Council room / a member's hall / next tab |
 | `a` / `d` | Approve or deny the oldest pending `write_lock` visa |
 | `q` | Graceful shutdown: stops every agent and its subprocesses, keeps worktrees |
 
@@ -99,8 +107,10 @@ Sandboxing per vendor:
 
 Not built yet:
 
-- Side-by-side panes: the council room is a single scrolling stream.
-- Hotkeys `1`/`2`/`3`, `Tab`, `m` (human directive) and `p` (pause).
+- Side-by-side panes: one tab is shown at a time.
+- Hotkeys `m` (human directive) and `p` (pause).
+- Remaining usage per vendor: the CLIs don't report it, so the precheck only finds out whether a member can answer
+  right now.
 - Resuming a session: everything is recorded in `.council/state.db`, but `styx run` always starts a new session.
 - More than one negotiation round: the Leader drafts, the members object once, the Leader decides.
 
@@ -114,7 +124,8 @@ Known limits:
 - In round 1 each vendor sees only its own sector's work (the others' arrives at integration), so it can't run the
   whole test suite yet; rework rounds start from the merged result.
 - Styx never touches your checkout on its own; `styx export`, `styx merge`, `--export` or the menu do it when you say so.
-  Export writes nothing if any of its files differ from where the council started (e.g. your own uncommitted edits).
+  Export skips files that already match the result. It writes nothing if any other file differs from where the
+  council started (e.g. your own uncommitted edits).
 
 ## Cleanup
 

@@ -9,6 +9,8 @@ const round = Number(process.env.STYX_ROUND) || 1
 const FILES = { agy: 'web/index.html', claude: 'api/server.js', codex: 'tests/api.test.js' }
 const json = (o) => console.log('```json\n' + JSON.stringify(o, null, 2) + '\n```')
 
+if (role === 'ping') { if (process.env.STYX_FAKE_DOWN === v) process.exit(1); console.log('OK') } // DOWN: a vendor that can't answer
+
 if (role === 'plan') {
   console.log(prompt.includes('Objections') ? 'Fair point from codex; tests/ stays read-only on api/.' : 'Drafting: web/, api/ and tests/.')
   json({
