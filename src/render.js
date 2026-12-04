@@ -10,6 +10,7 @@ export const WHO = {
   agy: { c: rgb(96, 165, 250), g: '◆' },
   claude: { c: rgb(217, 119, 87), g: '✻' },
   codex: { c: rgb(52, 211, 153), g: '◉' },
+  opencode: { c: rgb(244, 114, 182), g: '▣' },
 }
 const RED = rgb(248, 113, 113), YELLOW = rgb(250, 204, 21), GREEN = rgb(134, 239, 172), ORANGE = rgb(253, 186, 116), LILAC = rgb(196, 181, 253)
 const MAX_CODE = 60
@@ -18,12 +19,31 @@ const FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 const cols = () => Math.max(40, out.columns || 80)
 export const strip = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\t/g, '  ')
 
-let last = null, status = '', spin = 0, timer = null
+let status = '', spin = 0, timer = null
 const fence = {} // speaker -> { lang, lines } while inside a ``` block
-const busy = new Set()
+const busy = new Map() // vendor -> turn start, for the elapsed time
+
+// Tabs: the council room plus one hall per vendor. Each keeps its own scrollback; only the viewed one is printed.
+const room = {} // vendor -> the tab its current turn speaks in
+const buf = {}, last = {} // tab -> rendered lines, tab -> last speaker (one header per run of messages)
+let view = 'council'
+export const setRoom = (v, r) => { room[v] = r }
+const title = (t) => WHO[t] ? `${WHO[t].c}${B}${WHO[t].g} ${t}'s hall${R}` : `${PURPLE}${B}◈ council room${R}`
+export function setView(t) {
+  if (t === view) return
+  view = t
+  const rows = Math.max(5, (out.rows || 24) - 3)
+  out.write('\x1b[2J\x1b[H' + `${title(t)}  ${D}tab · 0-${Object.keys(room).length} switch${R}\n` + (buf[t] ?? []).slice(-rows).map((l) => l + '\n').join('') + status)
+}
 
 // Prints above the status line, then redraws it.
-const write = (lines) => out.write('\r\x1b[2K' + lines.map((l) => l + '\n').join('') + status)
+const write = (lines, tab = 'council') => {
+  const b = buf[tab] ??= []
+  b.push(...lines)
+  if (b.length > 3000) b.splice(0, b.length - 3000)
+  if (tab === view) out.write('\r\x1b[2K' + lines.map((l) => l + '\n').join('') + status)
+}
+export const elapsed = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` }
 
 export function wrap(s, w) {
   const res = []
@@ -55,19 +75,20 @@ const header = (tag, extra = '') => ['', `${WHO[tag].c}${B}${WHO[tag].g} ${tag}$
 
 function block(tag, { lang, lines }) {
   const bar = `${WHO[tag].c}│${R} `, w = Math.min(cols(), 110) - 10, nw = String(Math.min(lines.length, MAX_CODE)).length
-  const res = last === tag ? [] : header(tag)
-  last = tag
+  const tab = room[tag] ?? 'council'
+  const res = last[tab] === tag ? [] : header(tag)
+  last[tab] = tag
   res.push(`${bar}${D}╭─ ${lang || 'code'} ${'─'.repeat(Math.max(0, w - lang.length))}${R}`)
   lines.slice(0, MAX_CODE).forEach((l, i) => wrap(l, w).forEach((piece, j) =>
     res.push(`${bar}${D}│ ${(j ? '' : String(i + 1)).padStart(nw)}${R}  ${hl(piece, lang)}`)))
   if (lines.length > MAX_CODE) res.push(`${bar}${D}│ … ${lines.length - MAX_CODE} more lines${R}`)
   res.push(`${bar}${D}╰${'─'.repeat(w + 3)}${R}`)
-  write(res)
+  write(res, tab)
 }
 
 function system(tag, text) {
   const w = cols() - 4
-  const chat = tag === 'council' && text.match(/^(agy|claude|codex) -> (\S+): ([\s\S]*)$/)
+  const chat = tag === 'council' && text.match(new RegExp(`^(${Object.keys(WHO).join('|')}) -> (\\S+): ([\\s\\S]*)$`))
   if (chat) { // a vendor speaking in the council room
     const [, from, to, msg] = chat
     write([...header(from, ` ${D}→ ${to}${R}`), ...wrap(msg, w).map((p) => `${WHO[from].c}│${R} ${md(p)}`)])
@@ -76,7 +97,7 @@ function system(tag, text) {
     const visa = /^#\d+|^visa #/.test(text)
     write(wrap(text, w).map((p, i) => `${visa ? YELLOW : RED}${i ? ' ' : visa ? '⇄' : '⊘'} ${p}${R}`))
   } else write(wrap(text, w).map((p) => `${D}· ${p}${R}`))
-  last = null
+  last.council = null
 }
 
 export function say(tag, text, err = false) {
@@ -89,10 +110,11 @@ export function say(tag, text, err = false) {
     return
   }
   if (open && !err) return void open.lines.push(text)
-  const res = last === tag ? [] : header(tag)
-  last = tag
+  const tab = room[tag] ?? 'council'
+  const res = last[tab] === tag ? [] : header(tag)
+  last[tab] = tag
   for (const p of wrap(text, cols() - 4)) res.push(`${WHO[tag].c}│${R} ${err ? D + p + R : md(p)}`)
-  write(res)
+  write(res, tab)
 }
 
 // An agent exited: flush a code block it never closed.
@@ -101,7 +123,8 @@ export function endTurn(tag) {
 }
 
 function drawStatus() {
-  const who = [...busy].map((v) => `${WHO[v].c}${WHO[v].g} ${v}${R}`).join('  '), hint = 'working · a/d visa · q quit'
+  const who = [...busy].map(([v, t0]) => `${WHO[v].c}${WHO[v].g} ${v}${R} ${D}${elapsed(Date.now() - t0)}${R}`).join('  ')
+  const hint = `${view === 'council' ? 'council' : `${view}'s hall`} · tab view · a/d visa · q quit`
   // One row only: a wrapped status line can't be cleared with \r\x1b[2K.
   status = busy.size
     ? `${PURPLE}${FRAMES[spin++ % FRAMES.length]}${R} ${who}${strip(who).length + hint.length + 4 < cols() ? `  ${D}${hint}${R}` : ''}`
@@ -111,7 +134,7 @@ function drawStatus() {
 
 export function setBusy(v, on) {
   if (!rich) return
-  on ? busy.add(v) : busy.delete(v)
+  on ? busy.set(v, Date.now()) : busy.delete(v)
   if (busy.size && !timer) timer = setInterval(drawStatus, 80)
   if (!busy.size) { clearInterval(timer); timer = null }
   drawStatus()

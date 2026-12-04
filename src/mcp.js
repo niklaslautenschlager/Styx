@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openDb, event } from './db.js'
 import { loadSectors, loadGrants, ownerOf } from './sectors.js'
+import { VENDORS } from './util.js'
 
 const str = { type: 'string' }
 export const TOOLS = [
@@ -20,7 +21,7 @@ export const TOOLS = [
       properties: { paths: { type: 'array', items: str }, purpose: str, mode: { type: 'string', enum: ['ask_owner', 'write_lock'] } },
     },
   },
-  { name: 'send_message', description: 'Message another vendor (agy, claude, codex) or "all".', inputSchema: { type: 'object', required: ['to', 'text'], properties: { to: str, text: str } } },
+  { name: 'send_message', description: `Message another vendor (${VENDORS.join(', ')}) or "all".`, inputSchema: { type: 'object', required: ['to', 'text'], properties: { to: str, text: str } } },
   { name: 'read_messages', description: 'Read your unread council messages and visa requests.', inputSchema: { type: 'object', properties: {} } },
   { name: 'sector_map', description: 'Show who owns which paths, plus active write grants.', inputSchema: { type: 'object', properties: {} } },
 ]
@@ -35,6 +36,7 @@ function tools({ vendor, council, session }) {
         throw new Error('paths must be a non-empty list of repo-relative paths without ".."')
       }
       if (!['ask_owner', 'write_lock'].includes(mode)) throw new Error('mode must be ask_owner or write_lock')
+      if (mode === 'write_lock' && vendor === 'opencode') return 'write_lock is not available to opencode: its path rules are fixed for the turn. Use mode "ask_owner".'
       const sectors = loadSectors(council)
       const owners = [...new Set(paths.map((p) => ownerOf(p, sectors)))].filter((o) => o && o !== vendor)
       if (!owners.length) return 'Those paths are not in another vendor\'s sector; no visa needed.'

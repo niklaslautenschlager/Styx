@@ -1,17 +1,20 @@
 #!/usr/bin/env -S node --no-warnings
 import { parseArgs } from 'node:util'
-import { VENDORS } from '../src/util.js'
+import { VENDORS, installed, setEffort } from '../src/util.js'
 import { run } from '../src/run.js'
-import { doctor, status, show, merge, cleanup, demo } from '../src/commands.js'
+import { doctor, status, show, exportResult, merge, cleanup, demo } from '../src/commands.js'
 
 const USAGE = `usage:
   styx                             interactive menu (in a terminal)
   styx doctor                      check CLIs, git, border-guard and MCP bus
   styx demo                        offline simulation with fake agents
-  styx run "<goal>" [--leader claude] [--vendors agy,claude,codex]
-           [--test-cmd "npm test"] [--max-reworks 3] [--auto-approve]
+  styx run "<goal>" [--leader claude] [--vendors agy,claude,codex,opencode]
+           [--test-cmd "npm test"] [--max-reworks 3] [--auto-approve] [--export]
+           [--opencode-model provider/model] [--effort high | claude=max,codex=low]
+           (default vendors: the installed ones; effort: low|medium|high|xhigh|max, opencode: its model's variants)
   styx status                      recent sessions, rounds and pending visas
   styx show [session]              the council's result (latest session by default)
+  styx export [session]            write that result into this folder as uncommitted files
   styx merge [session]             merge that result into your current branch
   styx cleanup                     remove Styx worktrees and styx/* branches`
 
@@ -19,10 +22,13 @@ const { values: o, positionals: [cmd, ...rest] } = parseArgs({
   allowPositionals: true,
   options: {
     leader: { type: 'string', default: 'claude' },
-    vendors: { type: 'string', default: VENDORS.join(',') },
+    vendors: { type: 'string', default: VENDORS.filter(installed).join(',') },
+    'opencode-model': { type: 'string' },
+    effort: { type: 'string' },
     'test-cmd': { type: 'string' },
     'max-reworks': { type: 'string', default: '3' },
     'auto-approve': { type: 'boolean', default: false },
+    export: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h' },
   },
 })
@@ -36,6 +42,7 @@ try {
   else if (cmd === 'demo') process.exitCode = (await demo()) ? 0 : 1
   else if (cmd === 'status') status()
   else if (cmd === 'show') show(rest[0])
+  else if (cmd === 'export') process.exitCode = exportResult(rest[0]) ? 0 : 1
   else if (cmd === 'merge') process.exitCode = merge(rest[0]) ? 0 : 1
   else if (cmd === 'cleanup') cleanup()
   else if (cmd === 'run') {
@@ -46,7 +53,10 @@ try {
     if (!vendors.length || vendors.some((v) => !VENDORS.includes(v))) die(`--vendors must be from ${VENDORS.join(', ')}`)
     if (!vendors.includes(o.leader)) die('--leader must be one of the --vendors')
     if (!Number.isInteger(maxReworks) || maxReworks < 0) die('--max-reworks must be a whole number >= 0')
-    process.exitCode = (await run(goal, { leader: o.leader, vendors, testCmd: o['test-cmd'], maxReworks, autoApprove: o['auto-approve'] })) ? 0 : 1
+    if (o['opencode-model']) process.env.STYX_OPENCODE_MODEL = o['opencode-model']
+    if (o.effort) setEffort(o.effort)
+    const ok = await run(goal, { leader: o.leader, vendors, testCmd: o['test-cmd'], maxReworks, autoApprove: o['auto-approve'] })
+    process.exitCode = ok && (!o.export || exportResult()) ? 0 : 1
   } else die(USAGE)
 } catch (e) {
   console.error(`styx: ${e.message}`)

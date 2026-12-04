@@ -16,10 +16,12 @@ export async function doctor() {
   const g = spawnSync('git', ['--version'], { encoding: 'utf8' })
   const gv = g.stdout?.match(/(\d+)\.(\d+)/)
   check('git >= 2.30', !!gv && (+gv[1] > 2 || (+gv[1] === 2 && +gv[2] >= 30)), g.stdout?.trim())
-  for (const v of VENDORS) {
+  const found = VENDORS.filter((v) => {
     const r = spawnSync(v, ['--version'], { encoding: 'utf8', timeout: 20e3 })
-    check(`${v} CLI`, r.status === 0, r.error ? r.error.message : (r.stdout || r.stderr).trim().split('\n')[0])
-  }
+    log('styx', `${r.status === 0 ? 'ok  ' : '--  '} ${v} CLI - ${r.status === 0 ? (r.stdout || r.stderr).trim().split('\n')[0] : 'not installed, can\'t sit on the council'}`)
+    return r.status === 0
+  })
+  check('at least one vendor CLI', found.length > 0)
 
   // Exercise the real hook and MCP server against a throwaway council.
   const council = fs.mkdtempSync(path.join(os.tmpdir(), 'styx-doctor-'))
@@ -59,13 +61,14 @@ export function status() {
   }
 }
 
-// A session from state.db: the given id, else the latest one.
+// A session from state.db: the given id, else the latest one that got to work (a session stopped while planning has no result).
 function sessionOf(id) {
   const { repo, council } = councilDir()
   if (!fs.existsSync(path.join(council, 'state.db'))) throw new Error('no Styx sessions in this repo')
   const db = openDb(council)
-  const s = id ? db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) : db.prepare('SELECT * FROM sessions ORDER BY id DESC LIMIT 1').get()
-  if (!s) throw new Error(id ? `no session ${id}` : 'no Styx sessions in this repo')
+  const s = id ? db.prepare('SELECT * FROM sessions WHERE id = ?').get(id)
+    : db.prepare('SELECT * FROM sessions s WHERE EXISTS (SELECT 1 FROM rounds r WHERE r.session = s.id) ORDER BY id DESC LIMIT 1').get()
+  if (!s) throw new Error(id ? `no session ${id}` : 'no Styx session in this repo has a result yet')
   const branch = `styx/${s.id}/integration`
   if (!tryGit(['rev-parse', '--verify', '-q', branch], repo).ok) throw new Error(`${branch} is gone (styx cleanup deletes it)`)
   return { ...s, repo, branch }
@@ -82,7 +85,7 @@ export function show(id) {
 // Brings the result into the current branch: a fast-forward when HEAD is still the session's base.
 export function merge(id) {
   const s = sessionOf(id)
-  const into = git(['rev-parse', '--abbrev-ref', 'HEAD'], s.repo)
+  const into = git(['branch', '--show-current'], s.repo) || 'HEAD'
   const r = tryGit(['merge', '--no-edit', s.branch], s.repo)
   if (!r.ok) {
     if (/CONFLICT/.test(r.out)) tryGit(['merge', '--abort'], s.repo) // only our own merge; never abort one the user had going
@@ -90,6 +93,32 @@ export function merge(id) {
     return false
   }
   log('styx', `merged ${s.branch} into ${into}: the council's work is now in your checkout`)
+  return true
+}
+
+// Writes the result into the folder as plain uncommitted files: no commit, no branch switch. Files already as in the
+// result (an earlier export, even a partial one) are left alone; the rest is all or nothing, so files you changed
+// yourself are never overwritten.
+export function exportResult(id) {
+  const s = sessionOf(id)
+  const at = (args, input) => spawnSync('git', args, { cwd: s.repo, input, encoding: 'utf8' })
+  const changed = at(['diff', '--name-only', '--no-renames', '-z', s.base, s.branch]).stdout.split('\0').filter(Boolean)
+  if (!changed.length) return log('styx', `session ${s.id} changed nothing`), true
+  const done = (f) => {
+    const want = at(['rev-parse', '-q', '--verify', `${s.branch}:${f}`]).stdout.trim() // empty: the result deletes f
+    const here = fs.existsSync(path.join(s.repo, f))
+    return want ? here && at(['hash-object', '--', f]).stdout.trim() === want : !here
+  }
+  const todo = changed.filter((f) => !done(f))
+  if (!todo.length) return log('styx', `session ${s.id}'s result is already in ${s.repo}`), true
+  const patch = at(['diff', '--binary', '--no-renames', s.base, s.branch, '--', ...todo]).stdout
+  const r = at(['apply'], patch)
+  if (r.status) {
+    log('styx', `could not export session ${s.id}; nothing was written:\n${r.stderr.trim()}\n` +
+      'Some of those files differ from where the council started (your own edits?). Commit or stash them, or use styx merge.')
+    return false
+  }
+  log('styx', `session ${s.id}'s result is now in ${s.repo} (uncommitted):\n${spawnSync('git', ['diff', '--stat', s.base, s.branch], { cwd: s.repo, encoding: 'utf8' }).stdout.trimEnd()}`)
   return true
 }
 
@@ -122,7 +151,7 @@ export async function demo() {
   process.chdir(dir)
   try {
     return await run('Build a tiny API with a web page and tests', {
-      leader: 'claude', vendors: VENDORS, maxReworks: 2, autoApprove: true,
+      leader: 'claude', vendors: ['agy', 'claude', 'codex'], maxReworks: 2, autoApprove: true,
       testCmd: 'test -f api/server.js && test -f web/index.html && test -f tests/api.test.js',
     })
   } finally { // the TUI keeps running afterwards: don't leave it in fake mode or the temp repo

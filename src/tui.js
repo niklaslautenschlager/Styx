@@ -2,12 +2,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
+import { spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { R, B, D, PURPLE, WHO, rgb, strip } from './render.js'
-import { VENDORS, log, git } from './util.js'
-import { run, councilDir } from './run.js'
-import { doctor, status, show, merge, cleanup, demo } from './commands.js'
+import { VENDORS, LEVELS, installed, effortOf, log, git } from './util.js'
+import { run, councilDir, precheck } from './run.js'
+import { doctor, status, show, exportResult, merge, cleanup, demo } from './commands.js'
 
 const out = process.stdout, stdin = process.stdin
 const GREEN = rgb(134, 239, 172)
@@ -69,12 +70,15 @@ async function splash() {
 // Arrow-key list; collapses to a one-line answer like other CLI prompts.
 function select(question, items, { multi = false, initial = 0 } = {}) {
   return new Promise((resolve) => {
-    let i = initial, drawn = 0
-    const picked = new Set(multi ? items.map((_, k) => k) : [])
+    let i = initial, drawn = 0, top = 0
+    const picked = new Set(multi ? items.flatMap((it, k) => it.off ? [] : [k]) : [])
     const pad = Math.max(...items.map((it) => strip(it.label).length)) + 2
+    const rows = Math.max(3, (out.rows || 24) - 3) // long lists (OpenCode's models) scroll instead of overflowing the screen
     const draw = () => {
-      const lines = [`${PURPLE}?${R} ${B}${question}${R}  ${D}${multi ? '↑↓ move · space toggle · enter confirm' : '↑↓ move · enter select · esc back'}${R}`,
-        ...items.map((it, k) => {
+      top = Math.min(Math.max(top, i - rows + 1), i)
+      const lines = [`${PURPLE}?${R} ${B}${question}${R}  ${D}${multi ? '↑↓ move · space toggle · enter confirm' : '↑↓ move · enter select · esc back'}${items.length > rows ? ` · ${i + 1}/${items.length}` : ''}${R}`,
+        ...items.slice(top, top + rows).map((it, k) => {
+          k += top
           const cur = k === i, box = multi ? (picked.has(k) ? `${PURPLE}◼${R} ` : `${D}◻${R} `) : ''
           return `${cur ? `${PURPLE}❯${R}` : ' '} ${box}${cur ? B : ''}${it.label}${R}${it.hint ? `${' '.repeat(pad - strip(it.label).length)}${D}${it.hint}${R}` : ''}`
         })]
@@ -114,7 +118,7 @@ async function ask(question, { def = '', hint = '', required = false } = {}) {
   }
 }
 
-const vendorItem = (v) => ({ label: `${WHO[v].c}${WHO[v].g} ${v}${R}`, value: v })
+const vendorItem = (v) => ({ label: `${WHO[v].c}${WHO[v].g} ${v}${R}`, value: v, ...(installed(v) ? {} : { off: true, hint: 'not installed' }) })
 
 // Integration worktrees start without node_modules, so the default test command installs first.
 function testDefault(repo) {
@@ -129,8 +133,33 @@ async function convene() {
   let repo
   try { ({ repo } = councilDir()) } catch { return log('styx', 'not inside a git repository: cd into the repo the council should work on, then run styx again') }
   const goal = await ask('Goal for the council', { required: true })
-  const vendors = await select('Who sits on the council?', VENDORS.map(vendorItem), { multi: true })
+  let vendors = await select('Who sits on the council?', VENDORS.map(vendorItem), { multi: true })
   if (!vendors) return
+  if (vendors.includes('opencode')) {
+    const cur = process.env.STYX_OPENCODE_MODEL ?? ''
+    const models = (spawnSync('opencode', ['models'], { encoding: 'utf8', timeout: 60e3 }).stdout ?? '').split('\n').filter((l) => /^\S+\/\S+$/.test(l))
+    const model = models.length
+      ? await select('OpenCode model', [{ label: 'default', hint: 'OpenCode\'s own setting', value: '' }, ...models.map((m) => ({ label: m, value: m }))], { initial: models.indexOf(cur) + 1 })
+      : await ask('OpenCode model', { def: cur, hint: cur ? '' : '(provider/model, empty: OpenCode\'s default)' })
+    if (model === null) return
+    process.env.STYX_OPENCODE_MODEL = model
+  }
+  const items = [{ label: 'default', hint: 'the CLI\'s own setting', value: '' }, ...LEVELS.map((l) => ({ label: l, value: l }))]
+  const all = await select('Reasoning level', [...items, { label: 'per member', hint: 'pick one for each', value: 'each' }])
+  if (all === null) return
+  for (const v of vendors) {
+    if (v === 'opencode' && !process.env.STYX_OPENCODE_MODEL) continue // a level is a variant of an explicit model
+    const level = all !== 'each' ? all : v === 'opencode'
+      ? await ask('OpenCode reasoning variant', { def: effortOf(v), hint: effortOf(v) ? '' : '(e.g. high or max; empty: default)' })
+      : await select(`Reasoning level for ${WHO[v].c}${WHO[v].g} ${v}${R}`, items, { initial: Math.max(0, items.findIndex((it) => it.value === effortOf(v))) })
+    if (level === null) return
+    process.env[`STYX_EFFORT_${v.toUpperCase()}`] = level
+  }
+  // Only members that answer can sit: not logged in, out of usage or a wrong model would stall the session later.
+  const bad = await precheck(vendors)
+  for (const [v, why] of Object.entries(bad)) log('styx', `${v} can't sit on the council: ${why}`)
+  vendors = vendors.filter((v) => !bad[v])
+  if (!vendors.length) return
   const leader = await select('Council Leader', vendors.map(vendorItem), { initial: Math.max(0, vendors.indexOf('claude')) })
   if (!leader) return
   const def = testDefault(repo)
@@ -142,24 +171,30 @@ async function convene() {
     { label: 'Auto-approve', hint: 'grant every write_lock request', value: true },
   ])
   if (autoApprove === null) return
-  if (!(await run(goal, { leader, vendors, testCmd: testCmd || undefined, maxReworks, autoApprove }))) return
-  const into = git(['rev-parse', '--abbrev-ref', 'HEAD'], repo)
-  const now = await select(`Bring the result into ${into}?`, [
-    { label: 'Merge now', hint: 'styx merge', value: 'merge' },
-    { label: 'Show the diff first', hint: 'styx show, then merge', value: 'show' },
-    { label: 'Not now', hint: 'Merge result in this menu later', value: null },
-  ])
-  if (now === 'show') show()
-  if (now) merge()
+  if (await run(goal, { leader, vendors, testCmd: testCmd || undefined, maxReworks, autoApprove, checked: true })) await result()
+}
+
+// The latest result: into the folder, merged, or shown first.
+async function result() {
+  const into = git(['branch', '--show-current']) || 'HEAD'
+  for (;;) {
+    const now = await select('Get the result', [
+      { label: 'Into this folder', hint: 'styx export: plain files, nothing committed', value: 'export' },
+      { label: `Merge into ${into}`, hint: 'styx merge: a git merge', value: 'merge' },
+      { label: 'Show the diff first', hint: 'styx show', value: 'show' },
+      { label: 'Not now', hint: 'later: Result in the main menu', value: null },
+    ])
+    if (now !== 'show') return now === 'export' ? exportResult() : now && merge()
+    show()
+  }
 }
 
 const MENU = [
   { label: 'Convene the council', hint: 'run a session on this repo', value: convene },
-  { label: 'Demo', hint: 'offline simulation, no API cost', value: demo },
-  { label: 'Doctor', hint: 'check CLIs, git, border-guard, MCP bus', value: doctor },
-  { label: 'Show result', hint: 'diff of the latest session', value: () => show() },
-  { label: 'Merge result', hint: 'merge the latest session into your branch', value: () => merge() },
+  { label: 'Result', hint: 'show, export or merge the latest session', value: result },
   { label: 'Status', hint: 'recent sessions and pending visas', value: status },
+  { label: 'Doctor', hint: 'check CLIs, git, border-guard, MCP bus', value: doctor },
+  { label: 'Demo', hint: 'offline simulation, no API cost', value: demo },
   { label: 'Cleanup', hint: 'remove worktrees and styx/* branches', value: cleanup },
   { label: 'Quit', value: null },
 ]
