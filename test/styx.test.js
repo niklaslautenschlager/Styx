@@ -252,6 +252,24 @@ test('styx run works in a fresh repo without commits', () => {
   fs.rmSync(repo, { recursive: true, force: true })
 })
 
+test('export finishes a partial export; a vendor that cannot answer stops the run before planning', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'styx-partial-'))
+  dirs.push(repo)
+  spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
+  const bin = fileURLToPath(new URL('../bin/styx.js', import.meta.url))
+  const styx = (env, ...a) => spawnSync(process.execPath, ['--no-warnings', bin, ...a], { cwd: repo, encoding: 'utf8', timeout: 60e3, env: { ...process.env, STYX_FAKE: '1', ...env } })
+  assert.equal(styx({}, 'run', 'Build it', '--vendors', 'agy,claude,codex', '--auto-approve', '--export').status, 0)
+  fs.rmSync(path.join(repo, 'api'), { recursive: true }) // only part of the result is in the folder now
+  const r = styx({}, 'export')
+  assert.equal(r.status, 0, r.stdout)
+  assert.ok(fs.existsSync(path.join(repo, 'api/server.js')))
+  const down = styx({ STYX_FAKE_DOWN: 'codex' }, 'run', 'Build more', '--vendors', 'agy,claude,codex')
+  assert.equal(down.status, 1)
+  assert.match(down.stderr, /not every member can work: codex exited with code 1/)
+  assert.doesNotMatch(down.stdout, /drafts the plan/)
+  assert.match(styx({}, 'export').stdout, /already in/, 'the stopped session has no result; export still means the last one')
+})
+
 test('renderer wraps at word boundaries and highlights code tokens', async () => {
   const { wrap, hl, strip } = await import('../src/render.js')
   assert.deepEqual(wrap('aaa bbb ccc', 7), ['aaa bbb', 'ccc'])

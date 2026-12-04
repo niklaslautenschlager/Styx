@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
 import { spawn, spawnSync } from 'node:child_process'
@@ -7,7 +8,7 @@ import { git, tryGit, ID, log, parseJson, VENDORS } from './util.js'
 import { openDb, event } from './db.js'
 import { loadSectors, allowed, ownerOf } from './sectors.js'
 import { command, reader } from './vendors.js'
-import { rich, setBusy, endTurn } from './render.js'
+import { rich, setBusy, endTurn, setRoom, setView, elapsed } from './render.js'
 
 const EXCLUDES = ['.council/', '.agents/plugins/styx/', '.styx-review.md']
 
@@ -44,7 +45,11 @@ function agent(v, role, prompt, ctx) {
       env: { ...process.env, ...env, STYX_ROUND: String(ctx.round ?? 0), STYX_VENDOR: v, PORT: String(portOf(v)) },
     })
     kids.add(child)
+    // Deliberation and review happen in the council room; exec turns in the vendor's own hall.
+    setRoom(v, role === 'exec' ? v : 'council')
     setBusy(v, true)
+    const t0 = Date.now()
+    const timer = ctx.timeout && setTimeout(() => { try { process.kill(-child.pid, 'SIGTERM') } catch {} }, ctx.timeout)
     readline.createInterface({ input: child.stdout }).on('line', (l) => {
       let e = null
       try { e = JSON.parse(l) } catch {}
@@ -54,16 +59,33 @@ function agent(v, role, prompt, ctx) {
       if (r.final) final = r.final
     })
     readline.createInterface({ input: child.stderr }).on('line', (l) => NOISE.test(l) || log(v, l, true))
-    child.on('error', (e) => { kids.delete(child); setBusy(v, false); log('styx', `${v}: ${e.message}`); resolve({ code: -1, text: '' }) })
+    child.on('error', (e) => { clearTimeout(timer); kids.delete(child); setBusy(v, false); log('styx', `${v}: ${e.message}`); resolve({ code: -1, text: '' }) })
     child.on('close', (code) => {
+      clearTimeout(timer)
       kids.delete(child)
       setBusy(v, false)
       endTurn(v)
+      if (role !== 'ping') log(v, `${role} turn done in ${elapsed(Date.now() - t0)}`, true)
       ctx.drain?.()
       if (code) log('styx', `${v} exited with code ${code}`)
       resolve({ code, text: final || text })
     })
   })
+}
+
+// Every member must answer a one-line prompt before anything starts: catches a missing login, an exhausted usage
+// limit or an OpenCode model that doesn't exist. Returns { vendor: reason } for the ones that failed.
+export async function precheck(vendors) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'styx-ping-'))
+  try {
+    log('council', `checking that every member answers: ${vendors.join(', ')}`)
+    const res = await Promise.all(vendors.map((v) => agent(v, 'ping', 'Reply with exactly: OK', { worktree: dir, council: dir, session: 'ping', timeout: 120e3 })))
+    return Object.fromEntries(vendors.flatMap((v, i) => {
+      const { code, text } = res[i]
+      if (code === 0 && text.trim()) return []
+      return [[v, code === null ? 'no answer within 2 minutes' : code ? `exited with code ${code}` : 'gave no answer']]
+    }))
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 }
 
 function commitAll(wt, msg) {
@@ -123,8 +145,12 @@ function planOf(text, goal, vendors) {
   return ok ? { goal, plan: d.plan, sectors: Object.fromEntries(vendors.map((v) => [v, d.sectors[v]])), tasks: Object.fromEntries(vendors.map((v) => [v, String(d.tasks[v])])) } : null
 }
 
-export async function run(goal, { leader, vendors, testCmd, maxReworks, autoApprove }) {
+export async function run(goal, { leader, vendors, testCmd, maxReworks, autoApprove, checked }) {
   const { repo, council } = councilDir()
+  if (!checked) {
+    const bad = await precheck(vendors)
+    if (Object.keys(bad).length) throw new Error(`not every member can work: ${Object.entries(bad).map(([v, r]) => `${v} ${r}`).join('; ')}`)
+  }
   fs.mkdirSync(path.join(council, 'worktrees'), { recursive: true })
   ensureExcludes(repo)
   const db = openDb(council)
@@ -169,9 +195,13 @@ export async function run(goal, { leader, vendors, testCmd, maxReworks, autoAppr
     log('styx', 'stopped; worktrees kept in .council/worktrees (styx cleanup removes them)')
     process.exit(130)
   }
+  // Tabs: 0 is the council room, 1..n each member's hall; Tab cycles.
+  const tabs = ['council', ...vendors]
+  let tab = 0
   const keys = (buf) => {
     const k = buf.toString()
-    if (k === 'a') decide('approved')
+    if (rich && (k === '\t' || tabs[k])) setView(tabs[tab = k === '\t' ? (tab + 1) % tabs.length : Number(k)])
+    else if (k === 'a') decide('approved')
     else if (k === 'd') decide('denied')
     else if (k === 'q' || k === '\u0003') quit()
   }
@@ -341,6 +371,7 @@ export async function run(goal, { leader, vendors, testCmd, maxReworks, autoAppr
     process.off('SIGINT', quit)
     process.off('SIGTERM', quit)
     if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.off('data', keys); process.stdin.pause() }
+    if (rich) setView('council') // results and menus follow in the council room
     if (made) {
       // The branches hold all the work; the checkouts were only scaffolding.
       for (const v of [...vendors, 'integration']) if (!tryGit(['worktree', 'remove', '--force', '--force', wt(v)], repo).ok) fs.rmSync(wt(v), { recursive: true, force: true })
