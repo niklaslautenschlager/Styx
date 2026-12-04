@@ -2,7 +2,7 @@
 import { parseArgs } from 'node:util'
 import { VENDORS, installed, setEffort } from '../src/util.js'
 import { run } from '../src/run.js'
-import { doctor, status, show, exportResult, merge, cleanup, demo } from '../src/commands.js'
+import { doctor, status, show, exportResult, merge, cleanup, demo, update } from '../src/commands.js'
 
 const USAGE = `usage:
   styx                             interactive menu (in a terminal)
@@ -16,7 +16,8 @@ const USAGE = `usage:
   styx show [session]              the council's result (latest session by default)
   styx export [session]            write that result into this folder as uncommitted files
   styx merge [session]             merge that result into your current branch
-  styx cleanup                     remove Styx worktrees and styx/* branches`
+  styx cleanup                     remove Styx worktrees and styx/* branches
+  styx update                      update Styx itself to the newest version`
 
 const { values: o, positionals: [cmd, ...rest] } = parseArgs({
   allowPositionals: true,
@@ -45,6 +46,7 @@ try {
   else if (cmd === 'export') process.exitCode = exportResult(rest[0]) ? 0 : 1
   else if (cmd === 'merge') process.exitCode = merge(rest[0]) ? 0 : 1
   else if (cmd === 'cleanup') cleanup()
+  else if (cmd === 'update') process.exitCode = update() ? 0 : 1
   else if (cmd === 'run') {
     const goal = rest.join(' ').trim()
     const vendors = o.vendors.split(',').map((s) => s.trim()).filter(Boolean)
