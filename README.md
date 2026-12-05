@@ -39,7 +39,7 @@ The full walkthrough (stages, roles, border layers, MCP bus, files) is in [docs/
 npm install
 ln -s "$PWD/bin/styx.js" ~/.local/bin/styx   # or: npm link
 
-# Interactive: splash, then arrow-key menus for everything below
+# Interactive: a prompt like the vendor CLIs. Type a goal, then follow-ups; /help lists the commands
 styx
 
 # Verify installed CLIs, Git, hooks, and MCP connectivity
@@ -65,13 +65,19 @@ styx run "Build a CLI todo app" --export
 
 ## Terminal UI
 
-Run `styx` with no arguments for the menu: convene the council (goal, members, OpenCode model, reasoning level,
-leader, test command, rework limit, visa policy), the latest result (show, export or merge), status, doctor, demo or
-cleanup. After an approved session it offers to put the result into this folder or merge it. Every command also works
-non-interactively.
+Run `styx` with no arguments for a prompt like Claude Code's or Codex's: a welcome box with the repo and the council,
+then an input box. Type a goal and press Enter to convene the council. When it's done you get the prompt back, and the
+next goal is a **follow-up**: the council starts from the last result, and `/export` or `/merge` brings everything in
+at once. `/new` starts fresh from your checkout instead.
 
-Long goals can be pasted into the goal prompt whole: like in the vendor CLIs, a multi-line or long paste shows as
-`[Pasted text #1 +42 lines]` and is sent in full when you press Enter (backspace removes it, ctrl+u clears the line).
+Everything else is a slash command (type `/` for suggestions, Tab completes, ↑ recalls earlier prompts):
+`/council` (members, OpenCode model, reasoning level, Leader), `/settings` (test command, rework rounds, visa policy),
+`/show`, `/export`, `/merge`, `/new`, `/status`, `/doctor`, `/demo`, `/cleanup`, `/update`, `/help`, `/quit`. The council
+defaults to the installed CLIs with claude as Leader. Every command also works non-interactively, and
+`styx run "<goal>" --continue <session>` follows up from the command line.
+
+Long goals can be pasted whole: like in the vendor CLIs, a multi-line or long paste shows as `[Pasted text #1 +42 lines]`
+and is sent in full when you press Enter (backspace removes it, ctrl+u clears the line).
 
 During a session the output is split into tabs. The **council room** (`0`) holds planning, objections, reviews, mail and
 border events. Each member has its own **hall** (`1`..`n`), where its coding turns stream. `Tab` cycles through them.
@@ -86,7 +92,7 @@ Set `NO_COLOR=1` or pipe the output for plain `[vendor] line` logs.
 | :--- | :--- |
 | `0` / `1`..`n` / `Tab` | Council room / a member's hall / next tab |
 | `a` / `d` | Approve or deny the oldest pending `write_lock` visa |
-| `q` | Graceful shutdown: stops every agent and its subprocesses, keeps worktrees |
+| `q` | Stop the session: stops every agent and its subprocesses, commits what they wrote so far to their branches, and returns to the prompt |
 
 `--auto-approve` approves every `write_lock` visa without asking. A `write_lock` call waits up to 2.5 minutes for you
 (agy cuts MCP calls off at 3 and codex at 5); the agent then calls again to keep waiting on the same visa.
@@ -114,7 +120,8 @@ Not built yet:
 - Hotkeys `m` (human directive) and `p` (pause).
 - Remaining usage per vendor: the CLIs don't report it, so the precheck only finds out whether a member can answer
   right now.
-- Resuming a session: everything is recorded in `.council/state.db`, but `styx run` always starts a new session.
+- Resuming a stopped session where it left off: a follow-up (`--continue`, or the next goal in the prompt) starts a new
+  session from its result instead.
 - More than one negotiation round: the Leader drafts, the members object once, the Leader decides.
 
 Known limits:
