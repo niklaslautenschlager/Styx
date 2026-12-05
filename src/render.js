@@ -19,6 +19,36 @@ const FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 const cols = () => Math.max(40, out.columns || 80)
 export const strip = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\t/g, '  ')
 
+const GRAPHEME = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+export const graphemes = (s) => [...GRAPHEME.segment(s)].map(({ segment, index }) => ({ seg: segment, start: index, end: index + segment.length }))
+
+function isWideCp(cp) {
+  return (cp >= 0x1100 && cp <= 0x115f) || cp === 0x2329 || cp === 0x232a ||
+    (cp >= 0x2e80 && cp <= 0x303e) || (cp >= 0x3041 && cp <= 0x33ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0xa4cf) ||
+    (cp >= 0xa960 && cp <= 0xa97c) || (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff01 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1b000 && cp <= 0x1b2ff) ||
+    (cp >= 0x1f200 && cp <= 0x1f2ff) || (cp >= 0x20000 && cp <= 0x3fffd)
+}
+
+export function charWidth(g) {
+  if (!g) return 0
+  if (g === '\t') return 2
+  if (/^[\p{Cc}\p{Mn}\p{Me}\p{Cf}]+$/u.test(g)) return 0
+  if (/^\p{RI}\p{RI}$/u.test(g) || g.includes('\u20E3')) return 2
+  if (/\p{Emoji_Presentation}/u.test(g)) return g.includes('\uFE0E') && !g.includes('\uFE0F') ? 1 : 2
+  if (/\p{Extended_Pictographic}/u.test(g) && g.includes('\uFE0F')) return 2
+  return isWideCp(g.codePointAt(0)) ? 2 : 1
+}
+
+export function displayWidth(s) {
+  let w = 0
+  for (const { segment } of GRAPHEME.segment(strip(String(s)))) w += charWidth(segment)
+  return w
+}
+
 let status = '', spin = 0, timer = null
 const fence = {} // speaker -> { lang, lines } while inside a ``` block
 const busy = new Map() // vendor -> turn start, for the elapsed time
@@ -45,17 +75,56 @@ const write = (lines, tab = 'council') => {
 }
 export const elapsed = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` }
 
-export function wrap(s, w) {
-  const res = []
-  while (s.length > w) {
-    let i = s.lastIndexOf(' ', w)
-    if (i < w / 2) i = w
-    res.push(s.slice(0, i))
-    s = s.slice(i).replace(/^ /, '')
+export function wrapWithCursor(s, w, cursor = s.length) {
+  w = Math.max(1, w)
+  const gs = graphemes(s)
+  const gw = gs.map((g) => charWidth(g.seg))
+  const meta = []
+  let i = 0
+  while (i < gs.length) {
+    const startIdx = i
+    let lineW = 0, lastSpaceIdx = -1, lastSpaceW = 0
+    let hardNewline = false, consumedSpace = false
+    while (i < gs.length) {
+      if (gs[i].seg === '\n') { hardNewline = true; break }
+      if (lineW + gw[i] <= w) {
+        if (gs[i].seg === ' ') { lastSpaceIdx = i; lastSpaceW = lineW }
+        lineW += gw[i]
+        i++
+      } else {
+        if (gs[i].seg === ' ') { consumedSpace = true; break }
+        if (i === startIdx) { i++; break }
+        if (lastSpaceIdx >= startIdx && lastSpaceW >= w / 2) {
+          i = lastSpaceIdx
+          consumedSpace = true
+          break
+        }
+        break
+      }
+    }
+    const start = gs[startIdx].start
+    const end = i > startIdx ? gs[i - 1].end : start
+    meta.push({ text: s.slice(start, end), start, end, consumedSpace, hardNewline })
+    if (hardNewline || consumedSpace) i++
+    if ((hardNewline || consumedSpace) && i === gs.length) {
+      meta.push({ text: '', start: s.length, end: s.length, consumedSpace: false, hardNewline: false })
+    }
   }
-  res.push(s)
-  return res
+  if (!meta.length) meta.push({ text: '', start: 0, end: 0, consumedSpace: false, hardNewline: false })
+  let row = meta.length - 1, col = displayWidth(meta.at(-1).text)
+  for (let r = 0; r < meta.length; r++) {
+    const m = meta[r]
+    const last = r === meta.length - 1
+    if (cursor >= m.start && (cursor < m.end || (cursor === m.end && (last || m.hardNewline || m.consumedSpace)))) {
+      row = r
+      col = displayWidth(s.slice(m.start, cursor))
+      break
+    }
+  }
+  return { lines: meta.map((m) => m.text), row, col }
 }
+
+export const wrap = (s, w) => wrapWithCursor(String(s), w).lines
 
 const md = (s) => s
   .replace(/^#{1,6} (.*)$/, `${B}$1${R}`)
@@ -123,11 +192,14 @@ export function endTurn(tag) {
 }
 
 function drawStatus() {
-  const who = [...busy].map(([v, t0]) => `${WHO[v].c}${WHO[v].g} ${v}${R} ${D}${elapsed(Date.now() - t0)}${R}`).join('  ')
+  const who = [...busy].map(([v, t0]) => {
+    const st = WHO[v] ?? { c: PURPLE, g: '◈' }
+    return `${st.c}${st.g} ${v}${R} ${D}${elapsed(Date.now() - t0)}${R}`
+  }).join('  ')
   const hint = `${view === 'council' ? 'council' : `${view}'s hall`} · tab view · a/d visa · q stop`
   // One row only: a wrapped status line can't be cleared with \r\x1b[2K.
   status = busy.size
-    ? `${PURPLE}${FRAMES[spin++ % FRAMES.length]}${R} ${who}${strip(who).length + hint.length + 4 < cols() ? `  ${D}${hint}${R}` : ''}`
+    ? `${PURPLE}${FRAMES[spin++ % FRAMES.length]}${R} ${who}${displayWidth(who) + hint.length + 4 < cols() ? `  ${D}${hint}${R}` : ''}`
     : ''
   out.write('\r\x1b[2K' + status)
 }

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { git, tryGit, log, VENDORS } from './util.js'
 import { openDb } from './db.js'
 import { wiring } from './vendors.js'
+import { probeSandbox } from './sandbox.js'
 import { mcpCall, TOOLS } from './mcp.js'
 import { councilDir, run } from './run.js'
 
@@ -40,17 +41,46 @@ export async function doctor() {
   } finally {
     fs.rmSync(council, { recursive: true, force: true })
   }
+  const sb = probeSandbox()
+  log('styx', `${sb.ok ? 'ok  ' : '--  '} OS sandbox (agy/opencode) - ${sb.ok ? `${sb.kind} (${sb.reason})` : `${sb.reason}; shell writes checked post-turn`}`)
   const inRepo = tryGit(['rev-parse', '--show-toplevel'])
   log('styx', inRepo.ok ? `repo: ${inRepo.out}` : 'note: not inside a git repo (styx run needs one)')
   return ok
 }
 
-export function status() {
+function printPlan(s) {
+  if (!s.plan && !s.sectors) return
+  if (s.sectors) {
+    try {
+      const sectors = JSON.parse(s.sectors)
+      log('styx', `sectors: ${Object.entries(sectors).map(([k, ps]) => `${k} -> ${ps.join(', ')}`).join(' | ')}`)
+    } catch {}
+  }
+  if (s.tasks) {
+    try {
+      const tasks = JSON.parse(s.tasks)
+      for (const [k, t] of Object.entries(tasks)) log('styx', `  task (${k}): ${t}`)
+    } catch {}
+  }
+  if (s.plan) log('styx', `plan:\n${s.plan.trimEnd()}`)
+}
+
+export function status(id) {
   const { council } = councilDir()
   if (!fs.existsSync(path.join(council, 'state.db'))) return log('styx', 'no Styx sessions in this repo')
   const db = openDb(council)
-  for (const s of db.prepare('SELECT * FROM sessions ORDER BY created DESC LIMIT 5').all()) {
+  const rows = id
+    ? [db.prepare('SELECT * FROM sessions WHERE id = ?').get(id)].filter(Boolean)
+    : db.prepare('SELECT * FROM sessions ORDER BY created DESC, id DESC LIMIT 5').all()
+  if (id && !rows.length) throw new Error(`no session ${id}`)
+  for (const s of rows) {
     log('styx', `${s.id}  ${s.status.padEnd(12)} leader=${s.leader}  ${s.goal}`)
+    if (s.sectors && !id) {
+      try {
+        const sectors = JSON.parse(s.sectors)
+        log('styx', `    sectors: ${Object.entries(sectors).map(([k, ps]) => `${k} -> ${ps.join(', ')}`).join(' | ')}`)
+      } catch {}
+    }
     if (tryGit(['rev-parse', '--verify', '-q', `styx/${s.id}/integration`]).ok) log('styx', `    result: styx/${s.id}/integration (styx show ${s.id} · styx merge ${s.id})`)
     for (const r of db.prepare('SELECT n, result FROM rounds WHERE session = ? ORDER BY n').all(s.id)) {
       const x = JSON.parse(r.result)
@@ -59,6 +89,7 @@ export function status() {
     for (const v of db.prepare("SELECT id, vendor, paths, mode FROM visas WHERE session = ? AND status = 'pending'").all(s.id)) {
       log('border', `    pending visa #${v.id} ${v.vendor} [${v.mode}] ${JSON.parse(v.paths).join(', ')}`)
     }
+    if (id) printPlan(s)
   }
 }
 
@@ -75,11 +106,12 @@ function sessionOf(id) {
   return { ...s, repo, branch }
 }
 
-// The council's result: diff stat and full diff against the commit the session started from (git's pager and colours).
+// The council's result: stored plan, diff stat and full diff against the commit the session started from.
 export function show(id) {
   const s = sessionOf(id)
   log('styx', `session ${s.id} (${s.status}): ${s.goal}`)
   log('styx', `${s.branch} vs ${s.base.slice(0, 10)}; styx merge ${s.id} brings it into your branch`)
+  printPlan(s)
   spawnSync('git', ['diff', '--stat', '--patch', s.base, s.branch], { cwd: s.repo, stdio: 'inherit' })
 }
 
@@ -90,7 +122,10 @@ export function merge(id) {
   const r = tryGit(['merge', '--no-edit', s.branch], s.repo)
   if (!r.ok) {
     if (/CONFLICT/.test(r.out)) tryGit(['merge', '--abort'], s.repo) // only our own merge; never abort one the user had going
-    log('styx', `could not merge ${s.branch} into ${into}:\n${r.out.trim()}`)
+    const dirtyTip = /would be overwritten by merge/i.test(r.out)
+      ? `\nTip: if this session started with --include-uncommitted, run \`styx export ${s.id}\` to apply the council's changes directly onto your uncommitted files (or commit/stash first).`
+      : ''
+    log('styx', `could not merge ${s.branch} into ${into}:\n${r.out.trim()}${dirtyTip}`)
     return false
   }
   log('styx', `merged ${s.branch} into ${into}: the council's work is now in your checkout`)
