@@ -5,7 +5,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { spawnSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { R, B, D, PURPLE, WHO, rgb, strip, wrap } from './render.js'
+import { R, B, D, PURPLE, WHO, rgb, strip, charWidth, displayWidth, graphemes, wrapWithCursor } from './render.js'
 import { VENDORS, LEVELS, installed, effortOf, log, git, tryGit } from './util.js'
 import { run, councilDir, precheck } from './run.js'
 import { doctor, status, show, exportResult, merge, cleanup, demo, update } from './commands.js'
@@ -73,7 +73,7 @@ function select(question, items, { multi = false, initial = 0 } = {}) {
   return new Promise((resolve) => {
     let i = initial, drawn = 0, top = 0
     const picked = new Set(multi ? items.flatMap((it, k) => it.off ? [] : [k]) : [])
-    const pad = Math.max(...items.map((it) => strip(it.label).length)) + 2
+    const pad = Math.max(...items.map((it) => displayWidth(it.label))) + 2
     const rows = Math.max(3, (out.rows || 24) - 3) // long lists (OpenCode's models) scroll instead of overflowing the screen
     const draw = () => {
       top = Math.min(Math.max(top, i - rows + 1), i)
@@ -81,7 +81,7 @@ function select(question, items, { multi = false, initial = 0 } = {}) {
         ...items.slice(top, top + rows).map((it, k) => {
           k += top
           const cur = k === i, box = multi ? (picked.has(k) ? `${PURPLE}◼${R} ` : `${D}◻${R} `) : ''
-          return `${cur ? `${PURPLE}❯${R}` : ' '} ${box}${cur ? B : ''}${it.label}${R}${it.hint ? `${' '.repeat(pad - strip(it.label).length)}${D}${it.hint}${R}` : ''}`
+          return `${cur ? `${PURPLE}❯${R}` : ' '} ${box}${cur ? B : ''}${it.label}${R}${it.hint ? `${' '.repeat(Math.max(1, pad - displayWidth(it.label)))}${D}${it.hint}${R}` : ''}`
         })]
       out.write((drawn ? `\x1b[${drawn}A` : '') + lines.map((l) => `\r\x1b[2K${l}\n`).join(''))
       drawn = lines.length
@@ -111,40 +111,154 @@ function select(question, items, { multi = false, initial = 0 } = {}) {
 
 // Line editor behind every text prompt. It takes a paste whole, like the vendor CLIs: readline would submit at the
 // paste's first newline and feed the rest to the next questions. A multi-line or long paste shows as
-// [Pasted text #1 +12 lines] and is expanded on enter. Keys: type, backspace (a placeholder goes at once), ctrl+u,
-// ↑↓ history, tab completes. render(text) -> { lines, row, col }: the block to draw and where the cursor sits in it.
+// [Pasted text #1 +12 lines] and is expanded on enter. Keys: ←/→, ctrl/alt+←/→ (word), Home/End (ctrl+a/e),
+// backspace/delete, ctrl+u/k/w, ↑↓ history, tab completes. render(text, cursor) -> { lines, row, col }.
 const PASTED = /\[Pasted text #(\d+) [^\]]*\]/g
+const pasteTokens = (text) => [...text.matchAll(PASTED)].map((m) => ({ start: m.index, end: m.index + m[0].length }))
+
+function prevPos(text, pos) {
+  if (pos <= 0) return 0
+  const tok = pasteTokens(text).find((t) => t.end === pos)
+  if (tok) return tok.start
+  const gs = graphemes(text)
+  for (let i = gs.length - 1; i >= 0; i--) if (gs[i].start < pos) return gs[i].start
+  return 0
+}
+
+function nextPos(text, pos) {
+  if (pos >= text.length) return text.length
+  const tok = pasteTokens(text).find((t) => t.start === pos)
+  if (tok) return tok.end
+  const gs = graphemes(text)
+  for (const g of gs) if (g.start >= pos) return g.end
+  return text.length
+}
+
+function prevWord(text, pos) {
+  let i = pos
+  while (i > 0 && /\s/.test(text[i - 1])) i = prevPos(text, i)
+  const tok = pasteTokens(text).find((t) => t.end === i)
+  if (tok) return tok.start
+  while (i > 0 && !/\s/.test(text[i - 1])) {
+    if (pasteTokens(text).some((x) => x.end === i)) break
+    i = prevPos(text, i)
+  }
+  return i
+}
+
+function nextWord(text, pos) {
+  let i = pos
+  const tok = pasteTokens(text).find((t) => t.start === i)
+  if (tok) i = tok.end
+  else while (i < text.length && !/\s/.test(text[i])) i = nextPos(text, i)
+  while (i < text.length && /\s/.test(text[i])) i = nextPos(text, i)
+  return i
+}
+
+const lineCount = (t) => t.split('\n').length
+const pastePlaceholder = (t, pastes) => {
+  if (lineCount(t) <= 1 && t.length <= 200) return t.replace(/\t/g, '  ')
+  let idx = pastes.indexOf(t)
+  if (idx === -1) idx = pastes.push(t) - 1
+  return `[Pasted text #${idx + 1} ${lineCount(t) > 1 ? `+${lineCount(t)} lines` : `${t.length} chars`}]`
+}
+
+export function applyEditKey(state, s, k = {}, { pastes = [], history = [], complete } = {}) {
+  const insertAt = (chunk) => {
+    state.text = state.text.slice(0, state.cursor) + chunk + state.text.slice(state.cursor)
+    state.cursor += chunk.length
+  }
+  if (k.name === 'paste-start') { state.paste = ''; return false }
+  if (k.name === 'paste-end') {
+    insertAt(pastePlaceholder((state.paste ?? '').replace(/\r\n?/g, '\n'), pastes))
+    state.paste = null
+    return true
+  }
+  if (state.paste !== null) { state.paste += s ?? ''; return false }
+  if (k.name === 'left') state.cursor = (k.ctrl || k.meta) ? prevWord(state.text, state.cursor) : prevPos(state.text, state.cursor)
+  else if (k.name === 'right') state.cursor = (k.ctrl || k.meta) ? nextWord(state.text, state.cursor) : nextPos(state.text, state.cursor)
+  else if (k.meta && k.name === 'b') state.cursor = prevWord(state.text, state.cursor)
+  else if (k.meta && k.name === 'f') state.cursor = nextWord(state.text, state.cursor)
+  else if (k.name === 'home' || (k.ctrl && k.name === 'a')) state.cursor = 0
+  else if (k.name === 'end' || (k.ctrl && k.name === 'e')) state.cursor = state.text.length
+  else if (k.name === 'up' && state.h > 0) { state.text = pastePlaceholder(history[--state.h], pastes); state.cursor = state.text.length }
+  else if (k.name === 'down' && state.h < history.length) {
+    state.text = ++state.h < history.length ? pastePlaceholder(history[state.h], pastes) : ''
+    state.cursor = state.text.length
+  } else if (k.name === 'tab' && complete) { state.text = complete(state.text); state.cursor = state.text.length }
+  else if (k.name === 'backspace') {
+    const start = k.meta ? prevWord(state.text, state.cursor) : prevPos(state.text, state.cursor)
+    state.text = state.text.slice(0, start) + state.text.slice(state.cursor)
+    state.cursor = start
+  } else if (k.name === 'delete' || (k.ctrl && k.name === 'd')) {
+    const end = nextPos(state.text, state.cursor)
+    state.text = state.text.slice(0, state.cursor) + state.text.slice(end)
+  } else if (k.ctrl && k.name === 'u') { state.text = state.text.slice(state.cursor); state.cursor = 0 }
+  else if (k.ctrl && k.name === 'k') state.text = state.text.slice(0, state.cursor)
+  else if (k.ctrl && k.name === 'w') {
+    const start = prevWord(state.text, state.cursor)
+    state.text = state.text.slice(0, start) + state.text.slice(state.cursor)
+    state.cursor = start
+  } else if (s && !k.ctrl && !k.meta && s >= ' ') insertAt(s.replace(/\t/g, '  '))
+  return true
+}
+
+// Measure how a terminal lays out a single wrapped string (wide chars wrap whole to col 0 of the next row).
+export function terminalPos(plain, w, cursor = plain.length) {
+  w = Math.max(1, w)
+  let row = 0, col = 0, curRow = 0, curCol = 0, found = cursor <= 0
+  for (const g of graphemes(plain)) {
+    const cw = charWidth(g.seg)
+    if (col + cw > w && col > 0) { row++; col = 0 }
+    if (!found && cursor <= g.start) { curRow = row; curCol = col; found = true }
+    col += cw
+    if (!found && cursor <= g.end) { curRow = row; curCol = col; found = true }
+  }
+  if (!found) { curRow = row; curCol = col }
+  return { row: curRow, col: curCol, totalRows: row + 1 }
+}
+
+// Compute how many terminal rows lie above the cursor after a terminal width change reflows previous lines.
+export function reflowedUp(prev, newCols) {
+  if (!prev) return 0
+  const w = Math.max(1, newCols || 80)
+  if (prev.plain !== undefined) return terminalPos(prev.plain, w, prev.plainCursor).row
+  let rows = 0
+  for (let i = 0; i < prev.row && i < prev.lines.length; i++) {
+    rows += Math.max(1, Math.ceil(displayWidth(prev.lines[i]) / w))
+  }
+  return rows + Math.floor(Math.max(0, prev.col - 1) / w)
+}
+
 function editor(render, { required = false, history = [], complete } = {}) {
   return new Promise((resolve) => {
     const pastes = []
-    let text = '', paste = null, up = 0, h = history.length
-    const insert = (t) => lines(t) > 1 || t.length > 200 ? `[Pasted text #${pastes.push(t)} ${lines(t) > 1 ? `+${lines(t)} lines` : `${t.length} chars`}]` : t
-    const lines = (t) => t.split('\n').length
-    const draw = () => {
-      const r = render(text), below = r.lines.length - 1 - r.row
-      out.write(`${up ? `\x1b[${up}A` : ''}\r\x1b[0J${r.lines.join('\n')}${below ? `\x1b[${below}A` : ''}\r${r.col ? `\x1b[${r.col}C` : ''}`)
+    const state = { text: '', cursor: 0, h: history.length, paste: null }
+    let up = 0, lastRender = null
+    const draw = (fromResize = false) => {
+      const clearUp = fromResize ? reflowedUp(lastRender, out.columns || 80) : up
+      const r = render(state.text, state.cursor)
+      const below = Math.max(0, (r.totalRows ?? r.lines.length) - 1 - r.row)
+      out.write(`${clearUp ? `\x1b[${clearUp}A` : ''}\r\x1b[0J${r.lines.join('\n')}${below ? `\x1b[${below}A` : ''}\r${r.col ? `\x1b[${r.col}C` : ''}`)
       up = r.row
+      lastRender = r
     }
+    const onResize = () => draw(true)
     out.write('\x1b[?2004h\x1b[?25h') // bracketed paste: the terminal marks where a paste starts and ends
+    out.on('resize', onResize)
     draw()
     const done = keys((s, k) => {
-      if (k.name === 'paste-start') return void (paste = '')
-      if (k.name === 'paste-end') { text += insert(paste.replace(/\r\n?/g, '\n')); paste = null }
-      else if (paste !== null) return void (paste += s ?? '')
-      else if (k.name === 'return' || k.name === 'enter') {
-        const a = text.replace(PASTED, (m, n) => pastes[n - 1] ?? m).trim()
+      if (state.paste === null && (k.name === 'return' || k.name === 'enter')) {
+        const a = state.text.replace(PASTED, (m, n) => pastes[n - 1] ?? m).trim()
         if (a || !required) {
+          out.off('resize', onResize)
           done()
           out.write(`${up ? `\x1b[${up}A` : ''}\r\x1b[0J\x1b[?2004l`)
-          return resolve({ text: a, shown: text.trim() })
+          return resolve({ text: a, shown: state.text.trim() })
         }
-      } else if (k.name === 'up' && h > 0) text = insert(history[--h])
-      else if (k.name === 'down' && h < history.length) text = ++h < history.length ? insert(history[h]) : ''
-      else if (k.name === 'tab' && complete) text = complete(text)
-      else if (k.name === 'backspace') text = text.replace(/\[Pasted text #\d+ [^\]]*\]$|[\s\S]$/, '')
-      else if (k.ctrl && k.name === 'u') text = ''
-      else if (s && !k.ctrl && !k.meta && s >= ' ') text += s
-      draw()
+        return draw()
+      }
+      if (applyEditKey(state, s, k, { pastes, history, complete })) draw()
     })
   })
 }
@@ -152,17 +266,34 @@ function editor(render, { required = false, history = [], complete } = {}) {
 // One-line question; collapses to "✔ question answer" like select.
 export async function ask(question, { def = '', hint = '', required = false } = {}) {
   const head = `${PURPLE}?${R} ${B}${question}${R}${hint || def ? ` ${D}${hint || `(${def})`}${R}` : ''} ${PURPLE}›${R} `
-  const { text, shown } = await editor((t) => {
-    const n = strip(head).length + t.length, w = Math.max(1, out.columns || 80)
-    return { lines: [head + t], row: Math.floor(n / w), col: n % w }
+  const headPlain = strip(head)
+  const { text, shown } = await editor((t, cur) => {
+    const w = Math.max(1, out.columns || 80)
+    const plain = headPlain + t
+    const plainCursor = headPlain.length + cur
+    const pos = terminalPos(plain, w, plainCursor)
+    return { lines: [head + t], row: pos.row, col: pos.col, totalRows: pos.totalRows, plain, plainCursor }
   }, { required })
   out.write(`${GREEN}✔${R} ${B}${question}${R} ${shown || def}\n`)
   return text || def
 }
 
-// A rounded box like the vendor CLIs draw; rows may hold colour codes.
-const box = (rows, w) => [`${D}╭${'─'.repeat(w + 2)}╮${R}`, ...rows.map((r) => `${D}│${R} ${r}${' '.repeat(Math.max(0, w - strip(r).length))} ${D}│${R}`), `${D}╰${'─'.repeat(w + 2)}╯${R}`]
-const width = () => Math.max(20, Math.min(out.columns || 80, 110) - 4)
+// Truncate plain text to fit within maxW display columns (prevents hint/suggestion rows from wrapping below the box).
+function truncW(s, maxW) {
+  if (displayWidth(s) <= maxW) return s
+  let out = '', w = 0
+  for (const g of graphemes(s)) {
+    const cw = charWidth(g.seg)
+    if (w + cw + 1 > maxW) return out + '…'
+    out += g.seg
+    w += cw
+  }
+  return out
+}
+
+// A rounded box like the vendor CLIs draw; rows may hold colour codes and wide characters.
+export const box = (rows, w) => [`${D}╭${'─'.repeat(w + 2)}╮${R}`, ...rows.map((r) => `${D}│${R} ${r}${' '.repeat(Math.max(0, w - displayWidth(r)))} ${D}│${R}`), `${D}╰${'─'.repeat(w + 2)}╯${R}`]
+const width = () => Math.max(10, Math.min(out.columns || 80, 110) - 4)
 const who = (v) => `${WHO[v].c}${WHO[v].g} ${v}${R}`
 
 const vendorItem = (v) => ({ label: who(v), value: v, ...(installed(v) ? {} : { off: true, hint: 'not installed' }) })
@@ -245,8 +376,13 @@ export async function tui() {
     for (const [v, why] of Object.entries(bad)) log('styx', `${v} can't sit on the council this time: ${why}`)
     const vendors = cfg.vendors.filter((v) => !bad[v])
     if (!vendors.includes(cfg.leader)) return log('styx', `the Leader ${cfg.leader} can't answer; /council to choose another`)
+    let includeUncommitted = false
+    if (!last && git(['status', '--porcelain'], repo)) {
+      const ans = await ask('Include your uncommitted files?', { def: 'Y', hint: '(Y/n)' })
+      includeUncommitted = !/^n(o)?$/i.test(ans.trim())
+    }
     try {
-      await run(goal, { ...cfg, vendors, testCmd: cfg.testCmd || undefined, checked: true, from: last ?? undefined })
+      await run(goal, { ...cfg, vendors, testCmd: cfg.testCmd || undefined, checked: true, from: last ?? undefined, includeUncommitted })
     } finally {
       const id = openDb(path.join(repo, '.council')).prepare('SELECT id FROM sessions ORDER BY id DESC LIMIT 1').get()?.id
       if (id && tryGit(['rev-parse', '-q', '--verify', `styx/${id}/integration`], repo).ok) last = id
@@ -256,11 +392,11 @@ export async function tui() {
   const COMMANDS = [
     { name: 'council', hint: 'members, OpenCode model, reasoning level, leader', run: async () => { await council(); welcome() } },
     { name: 'settings', hint: 'test command, rework rounds, visa policy', run: async () => { await settings(); welcome() } },
-    { name: 'show', hint: 'the diff of the latest result', run: () => show(last ?? undefined) },
-    { name: 'export', hint: 'put the latest result into this folder, uncommitted', run: () => exportResult(last ?? undefined) },
-    { name: 'merge', hint: 'merge the latest result into your branch', run: () => merge(last ?? undefined) },
+    { name: 'show', hint: 'the plan and diff of a session', run: (arg) => show(arg || (last ?? undefined)) },
+    { name: 'export', hint: 'put the latest result into this folder, uncommitted', run: (arg) => exportResult(arg || (last ?? undefined)) },
+    { name: 'merge', hint: 'merge the latest result into your branch', run: (arg) => merge(arg || (last ?? undefined)) },
     { name: 'new', hint: 'the next goal starts from your checkout, not the last result', run: () => { last = null; log('styx', 'the next goal starts fresh from your checkout') } },
-    { name: 'status', hint: 'recent sessions and pending visas', run: status },
+    { name: 'status', hint: 'recent sessions, plans and pending visas', run: (arg) => status(arg || undefined) },
     { name: 'doctor', hint: 'check CLIs, git, border-guard, MCP bus', run: doctor },
     { name: 'demo', hint: 'offline simulation, no API cost', run: demo },
     { name: 'cleanup', hint: 'remove worktrees and styx/* branches', run: () => { cleanup(); last = null } },
@@ -275,12 +411,16 @@ export async function tui() {
     `  ${D}a goal after a session follows up on its result; /new starts fresh${R}`, '',
   ].join('\n') + '\n')
 
-  const promptBox = (t) => {
-    const w = width(), body = wrap(t, w - 2)
-    const rows = body.map((l, i) => `${i ? '  ' : `${PURPLE}❯${R} `}${l || (t ? '' : `${D}Describe what the council should build…${R}`)}`)
-    const hint = last ? `↳ follows up on session ${last} · /export · /merge · /show · /new starts fresh` : '/help for commands · ↑ history · ctrl+c quits'
-    const sugg = /^\/\S*$/.test(t) ? matches(t).map((c, i) => `  ${i ? '' : PURPLE}/${c.name.padEnd(9)}${R} ${D}${c.hint}${R}`) : []
-    return { lines: [...box(rows, w), `  ${D}${hint}${R}`, ...sugg], row: body.length, col: 4 + body.at(-1).length }
+  const promptBox = (t, cur = t.length) => {
+    const cols = Math.max(14, out.columns || 80), w = width(), wrapped = wrapWithCursor(t, w - 2, cur)
+    const ph = truncW('Describe what the council should build…', w - 2)
+    const rows = wrapped.lines.map((l, i) => `${i ? '  ' : `${PURPLE}❯${R} `}${l || (t ? '' : `${D}${ph}${R}`)}`)
+    const hintRaw = last ? `↳ follows up on session ${last} · /export · /merge · /show · /new starts fresh` : '/help for commands · ↑ history · ctrl+c quits'
+    const hint = truncW(hintRaw, cols - 3)
+    const sugg = /^\/\S*$/.test(t)
+      ? matches(t).map((c, i) => `  ${i ? '' : PURPLE}/${c.name.padEnd(9)}${R} ${D}${truncW(c.hint, Math.max(1, cols - 14))}${R}`)
+      : []
+    return { lines: [...box(rows, w), `  ${D}${hint}${R}`, ...sugg], row: 1 + wrapped.row, col: 4 + wrapped.col }
   }
 
   await splash()
@@ -293,10 +433,11 @@ export async function tui() {
     try {
       if (!text.startsWith('/')) await convene(text)
       else {
+        const [, arg = ''] = text.match(/^\/\S+\s*(.*)$/) ?? []
         const cmd = matches(text)[0]
         if (!cmd) log('styx', `unknown command ${text.split(' ')[0]}; /help lists them`)
         else if (cmd.name === 'quit') break
-        else await cmd.run()
+        else await cmd.run(arg.trim())
       }
     } catch (e) { log('styx', /^stopped/.test(e.message) ? e.message : `error: ${e.message}`) }
     out.write('\n')

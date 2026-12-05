@@ -10,10 +10,10 @@ const USAGE = `usage:
   styx demo                        offline simulation with fake agents
   styx run "<goal>" [--leader claude] [--vendors agy,claude,codex,opencode]
            [--test-cmd "npm test"] [--max-reworks 3] [--auto-approve] [--export]
-           [--opencode-model provider/model] [--effort high | claude=max,codex=low]
-           [--continue <session>]  (follow up on that session's result)
+           [--include-uncommitted] [--opencode-model provider/model]
+           [--effort high | claude=max,codex=low] [--continue <session>]
            (default vendors: the installed ones; effort: low|medium|high|xhigh|max, opencode: its model's variants)
-  styx status                      recent sessions, rounds and pending visas
+  styx status [session]            recent sessions, rounds, pending visas (or one session's plan)
   styx show [session]              the council's result (latest session by default)
   styx export [session]            write that result into this folder as uncommitted files
   styx merge [session]             merge that result into your current branch
@@ -31,6 +31,7 @@ const { values: o, positionals: [cmd, ...rest] } = parseArgs({
     'test-cmd': { type: 'string' },
     'max-reworks': { type: 'string', default: '3' },
     'auto-approve': { type: 'boolean', default: false },
+    'include-uncommitted': { type: 'boolean', default: false },
     export: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h' },
   },
@@ -43,7 +44,7 @@ try {
   else if (o.help || !cmd) console.log(USAGE)
   else if (cmd === 'doctor') process.exitCode = (await doctor()) ? 0 : 1
   else if (cmd === 'demo') process.exitCode = (await demo()) ? 0 : 1
-  else if (cmd === 'status') status()
+  else if (cmd === 'status') status(rest[0])
   else if (cmd === 'show') show(rest[0])
   else if (cmd === 'export') process.exitCode = exportResult(rest[0]) ? 0 : 1
   else if (cmd === 'merge') process.exitCode = merge(rest[0]) ? 0 : 1
@@ -59,7 +60,7 @@ try {
     if (!Number.isInteger(maxReworks) || maxReworks < 0) die('--max-reworks must be a whole number >= 0')
     if (o['opencode-model']) process.env.STYX_OPENCODE_MODEL = o['opencode-model']
     if (o.effort) setEffort(o.effort)
-    const ok = await run(goal, { leader: o.leader, vendors, testCmd: o['test-cmd'], maxReworks, autoApprove: o['auto-approve'], from: o.continue })
+    const ok = await run(goal, { leader: o.leader, vendors, testCmd: o['test-cmd'], maxReworks, autoApprove: o['auto-approve'], from: o.continue, includeUncommitted: o['include-uncommitted'] })
     process.exitCode = ok && (!o.export || exportResult()) ? 0 : 1
   } else die(USAGE)
 } catch (e) {

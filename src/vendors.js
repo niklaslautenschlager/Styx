@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { git, shq, effortOf } from './util.js'
 import { loadSectors, norm } from './sectors.js'
 import { PROTECTED } from './guard.js'
+import { wrapSandbox } from './sandbox.js'
 
 const SRC = path.dirname(fileURLToPath(import.meta.url))
 const node = (script, args) => [process.execPath, '--no-warnings', path.join(SRC, script), ...args]
@@ -80,20 +81,24 @@ export function command(v, role, prompt, ctx) {
   if (v === 'agy') {
     if (role !== 'ping') install(ctx.worktree, guardCmd, mcp)
     // Not --mode plan: it answers with a pointer to a plan artifact instead of the reply. Not --sandbox: headless agy
-    // ends the turn with no answer on the first permission it can't ask for. Read-only roles rely on the --readonly guard.
-    return { cmd: 'agy', args: ['-p', prompt, '--output-format', 'stream-json', '--dangerously-skip-permissions', ...(effort ? ['--effort', effort] : [])] }
+    // ends the turn with no answer on the first permission it can't ask for. Wrap with an OS sandbox (bwrap / sandbox-exec)
+    // when available so shell writes cannot escape the worktree; read-only roles also rely on the --readonly guard.
+    return wrapSandbox(v, {
+      cmd: 'agy',
+      args: ['-p', prompt, '--output-format', 'stream-json', '--dangerously-skip-permissions', ...(effort ? ['--effort', effort] : [])],
+    }, { ...ctx, readonly, role })
   }
   if (v === 'opencode') {
     const config = { permission: openCodeRules(v, { ...ctx, readonly }), ...(readonly ? {} : { mcp: { styx: { type: 'local', command: mcp } } }) }
     // The level is a variant of the chosen model (model#variant), so it needs an explicit model.
     const model = process.env.STYX_OPENCODE_MODEL && process.env.STYX_OPENCODE_MODEL + (effort ? `#${effort}` : '')
     // --standalone: a private server that reads this config, not the shared background service. --auto approves
-    // everything the rules don't deny.
-    return {
+    // everything the rules don't deny. Wrap with an OS sandbox so shell writes cannot escape the worktree/sector.
+    return wrapSandbox(v, {
       cmd: 'opencode',
       args: ['run', '--standalone', '--auto', '--archived', '--format', 'json', ...(model ? ['-m', model] : []), prompt],
       env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
-    }
+    }, { ...ctx, readonly, role })
   }
   throw new Error(`unknown vendor ${v}`)
 }
