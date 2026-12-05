@@ -1,4 +1,6 @@
 // Council-room renderer for terminals: one message block per speaker, boxed + highlighted code, a live status line.
+import { bus } from './events.js'
+
 const out = process.stdout
 export const rich = !!out.isTTY && !process.env.NO_COLOR
 
@@ -52,6 +54,7 @@ export function displayWidth(s) {
 let status = '', spin = 0, timer = null
 const fence = {} // speaker -> { lang, lines } while inside a ``` block
 const busy = new Map() // vendor -> turn start, for the elapsed time
+const usageTotals = new Map() // vendor -> { inputTokens, outputTokens, costUsd }
 
 // Tabs: the council room plus one hall per vendor. Each keeps its own scrollback; only the viewed one is printed.
 const room = {} // vendor -> the tab its current turn speaks in
@@ -191,10 +194,26 @@ export function endTurn(tag) {
   if (rich && fence[tag]) { block(tag, fence[tag]); delete fence[tag] }
 }
 
+export function formatTokens(n) {
+  if (!n) return '0'
+  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n)
+}
+
+export function formatUsage(u) {
+  if (!u) return ''
+  const tok = (u.inputTokens || 0) + (u.outputTokens || 0)
+  const parts = []
+  if (typeof u.costUsd === 'number') parts.push(`$${u.costUsd < 0.01 ? u.costUsd.toFixed(4) : u.costUsd.toFixed(2)}${u.partialCost ? '+' : ''}`)
+  if (tok) parts.push(`${formatTokens(tok)} tok`)
+  return parts.join(' · ')
+}
+
 function drawStatus() {
   const who = [...busy].map(([v, t0]) => {
     const st = WHO[v] ?? { c: PURPLE, g: '◈' }
-    return `${st.c}${st.g} ${v}${R} ${D}${elapsed(Date.now() - t0)}${R}`
+    const u = usageTotals.get(v)
+    const uStr = u ? ` ${D}(${formatUsage(u)})${R}` : ''
+    return `${st.c}${st.g} ${v}${R} ${D}${elapsed(Date.now() - t0)}${R}${uStr}`
   }).join('  ')
   const hint = `${view === 'council' ? 'council' : `${view}'s hall`} · tab view · a/d visa · q stop`
   // One row only: a wrapped status line can't be cleared with \r\x1b[2K.
@@ -211,3 +230,30 @@ export function setBusy(v, on) {
   if (!busy.size) { clearInterval(timer); timer = null }
   drawStatus()
 }
+
+export function createTerminalSubscriber({ stream = out, isRich = rich } = {}) {
+  return (ev) => {
+    if (!ev || typeof ev !== 'object') return
+    if (ev.type === 'room') { if (isRich) setRoom(ev.vendor, ev.room); return }
+    if (ev.type === 'busy') { if (isRich) setBusy(ev.vendor, !!ev.busy); return }
+    if (ev.type === 'turn-end') { if (isRich) endTurn(ev.vendor); return }
+    if (ev.type === 'usage') {
+      if (ev.vendor && ev.totals?.[ev.vendor]) usageTotals.set(ev.vendor, ev.totals[ev.vendor])
+      else if (ev.vendor) usageTotals.set(ev.vendor, ev)
+      if (isRich && busy.size) drawStatus()
+      return
+    }
+    if (ev.type === 'session-end') { usageTotals.clear(); return }
+    if (ev.type === 'line' || ev.type === 'council' || ev.type === 'border' || ev.type === 'visa') {
+      const tag = ev.type === 'line' ? (ev.vendor || 'styx') : ev.type === 'council' ? 'council' : 'border'
+      const text = String(ev.text ?? '')
+      for (const line of text.split('\n')) {
+        if (isRich) say(tag, line, !!ev.dim)
+        else stream.write(`[${tag.padEnd(7)}] ${line}\n`)
+      }
+    }
+  }
+}
+
+export const attachTerminal = (targetBus = bus, opts = {}) => targetBus.subscribe(createTerminalSubscriber(opts))
+attachTerminal(bus)

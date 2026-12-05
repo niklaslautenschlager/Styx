@@ -11,6 +11,7 @@ import { log } from './util.js'
 
 const GLOB = /[*?[\]{}]/
 const COUNCIL_PROTECTED = ['plan.md', 'sectors.yaml', 'grants.json']
+export const EPHEMERAL_ROLES = new Set(['ping', 'ask', 'critique', 'synthesize'])
 
 const real = (p) => { try { return fs.realpathSync(p) } catch { return path.resolve(p) } }
 
@@ -66,7 +67,7 @@ const inside = (parent, child) => {
 
 // Build bwrap argv for Linux. Order matters: later binds override earlier ones.
 export function bwrapArgs(v, cmd, args, { worktree, council, readonly, role }) {
-  const repo = role === 'ping' ? null : real(path.dirname(council))
+  const repo = EPHEMERAL_ROLES.has(role) ? null : real(path.dirname(council))
   const cDir = real(council)
   const wt = real(worktree)
   const res = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--die-with-parent']
@@ -112,7 +113,7 @@ const sbplQuote = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"
 
 // Build macOS sandbox-exec (Seatbelt) profile restricting file writes. Later rules override earlier ones.
 export function seatbeltProfile(v, { worktree, council, readonly, role }) {
-  const repo = role === 'ping' ? null : real(path.dirname(council))
+  const repo = EPHEMERAL_ROLES.has(role) ? null : real(path.dirname(council))
   const cDir = real(council)
   const wt = real(worktree)
   const lines = ['(version 1)', '(allow default)', '(deny file-write*)']
@@ -144,8 +145,8 @@ export function seatbeltProfile(v, { worktree, council, readonly, role }) {
 }
 
 let probed = null
-export function probeSandbox(platform = process.platform) {
-  if (probed && platform === process.platform) return probed
+export function probeSandbox(platform = process.platform, { fresh = false } = {}) {
+  if (!fresh && probed && platform === process.platform) return probed
   let res = { ok: false, kind: null, reason: `unsupported platform ${platform}` }
   if (platform === 'linux') {
     const r = spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', 'true'], { encoding: 'utf8', timeout: 5000 })
@@ -167,9 +168,9 @@ export function wrapSandbox(v, spec, ctx) {
   if (process.env.STYX_SANDBOX === '0') return spec
   const p = probeSandbox()
   if (!p.ok) {
-    if (!warned && ctx.role !== 'ping') {
+    if (!warned && !EPHEMERAL_ROLES.has(ctx.role)) {
       warned = true
-      log('styx', `note: OS sandbox unavailable for ${v} (${p.reason}); shell writes are checked after the turn`)
+      log('styx', `note: OS sandbox unavailable for ${v} (${p.reason}); shell writes are checked after the turn`, false, ctx.emit ?? null)
     }
     return spec
   }
