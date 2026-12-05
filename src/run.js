@@ -28,7 +28,9 @@ function ensureExcludes(repo) {
 
 const kids = new Set()
 // Each agent runs in its own process group, so stopping it also stops its shells and subagents.
-const stopAll = () => { for (const k of kids) try { process.kill(-k.pid, 'SIGTERM') } catch {} }
+const stopAll = (sig = 'SIGTERM') => { for (const k of kids) try { process.kill(-k.pid, sig) } catch {} }
+// Set by q: every running and later agent turn rejects, so run() unwinds instead of the process exiting.
+let stopping = false
 process.on('exit', stopAll)
 const NOISE = /^Reading additional input from stdin/ // codex says this even with stdin closed
 
@@ -36,9 +38,10 @@ const NOISE = /^Reading additional input from stdin/ // codex says this even wit
 export const portOf = (v) => 4100 + 100 * VENDORS.indexOf(v)
 
 function agent(v, role, prompt, ctx) {
+  if (stopping) return Promise.reject(new Error('stopped'))
   const { cmd, args, env } = command(v, role, prompt, ctx)
   const read = reader(v)
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let text = '', final = ''
     const child = spawn(cmd, args, {
       cwd: ctx.worktree, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -67,6 +70,7 @@ function agent(v, role, prompt, ctx) {
       endTurn(v)
       if (role !== 'ping') log(v, `${role} turn done in ${elapsed(Date.now() - t0)}`, true)
       ctx.drain?.()
+      if (stopping) return reject(new Error('stopped'))
       if (code) log('styx', `${v} exited with code ${code}`)
       resolve({ code, text: final || text })
     })
@@ -145,7 +149,10 @@ function planOf(text, goal, vendors) {
   return ok ? { goal, plan: d.plan, sectors: Object.fromEntries(vendors.map((v) => [v, d.sectors[v]])), tasks: Object.fromEntries(vendors.map((v) => [v, String(d.tasks[v])])) } : null
 }
 
-export async function run(goal, { leader, vendors, testCmd, maxReworks, autoApprove, checked }) {
+// from: a session id to follow up on. The council starts from that session's result, and the new session keeps its
+// base, so show, export and merge carry both.
+export async function run(goal, { leader, vendors, testCmd, maxReworks, autoApprove, checked, from }) {
+  stopping = false
   const { repo, council } = councilDir()
   if (!checked) {
     const bad = await precheck(vendors)
@@ -154,12 +161,17 @@ export async function run(goal, { leader, vendors, testCmd, maxReworks, autoAppr
   fs.mkdirSync(path.join(council, 'worktrees'), { recursive: true })
   ensureExcludes(repo)
   const db = openDb(council)
-  const session = new Date().toISOString().replace(/\D/g, '').slice(0, 14)
+  const session = new Date().toISOString().replace(/\D/g, '').slice(0, 17) // with ms: quick follow-ups get distinct ids
+  const prev = from && db.prepare('SELECT goal, base FROM sessions WHERE id = ?').get(from)
+  const prevResult = prev && tryGit(['rev-parse', '-q', '--verify', `styx/${from}/integration`], repo)
+  if (from && !prevResult?.ok) throw new Error(`session ${from} has no result to follow up on (styx cleanup deletes it)`)
   // A repo without commits gets an empty root commit to start from; the user's branch is left unborn.
   const head = tryGit(['rev-parse', '-q', '--verify', 'HEAD'], repo)
-  const base = head.ok ? head.out : git([...ID, 'commit-tree', git(['mktree'], repo), '-m', 'styx: empty start'], repo)
-  if (git(['status', '--porcelain'], repo)) log('styx', `warning: uncommitted changes in the repo are not included; the council starts from ${head.ok ? 'HEAD' : 'an empty folder (no commits yet)'}`)
-  db.prepare('INSERT INTO sessions(id, goal, leader, base, status) VALUES (?, ?, ?, ?, ?)').run(session, goal, leader, base, 'deliberating')
+  const base = prev ? prevResult.out : head.ok ? head.out : git([...ID, 'commit-tree', git(['mktree'], repo), '-m', 'styx: empty start'], repo)
+  if (prev) log('council', `following up on session ${from}: the council starts from its result`)
+  else if (git(['status', '--porcelain'], repo)) log('styx', `warning: uncommitted changes in the repo are not included; the council starts from ${head.ok ? 'HEAD' : 'an empty folder (no commits yet)'}`)
+  db.prepare('INSERT INTO sessions(id, goal, leader, base, status) VALUES (?, ?, ?, ?, ?)').run(session, goal, leader, prev?.base ?? base, 'deliberating')
+  if (prev) goal = `Follow-up to the earlier goal "${prev.goal}", whose result is already in this repository:\n\n${goal}`
   const setStatus = (s) => db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run(s, session)
   const branch = (v) => `styx/${session}/${v}`
   const wt = (v) => path.join(council, 'worktrees', v)
@@ -189,11 +201,11 @@ export async function run(goal, { leader, vendors, testCmd, maxReworks, autoAppr
   }
   const poll = setInterval(drain, 500)
   const quit = () => {
+    if (stopping) return
+    stopping = true
+    log('styx', 'stopping the council; work so far stays on its branches')
     stopAll()
-    for (const v of vendors) setBusy(v, false) // clear the status line before exiting
-    setStatus('stopped')
-    log('styx', 'stopped; worktrees kept in .council/worktrees (styx cleanup removes them)')
-    process.exit(130)
+    setTimeout(() => stopAll('SIGKILL'), 5000).unref()
   }
   // Tabs: 0 is the council room, 1..n each member's hall; Tab cycles.
   const tabs = ['council', ...vendors]
@@ -209,7 +221,7 @@ export async function run(goal, { leader, vendors, testCmd, maxReworks, autoAppr
     process.stdin.setRawMode(true)
     process.stdin.on('data', keys)
     process.stdin.resume() // the TUI's menus pause stdin, and a paused stream stays paused when a listener is added
-    if (!rich) log('styx', 'keys: a = approve visa, d = deny visa, q = quit (keeps worktrees)')
+    if (!rich) log('styx', 'keys: a = approve visa, d = deny visa, q = stop')
   }
   process.once('SIGINT', quit)
   process.once('SIGTERM', quit)
@@ -363,8 +375,8 @@ export async function run(goal, { leader, vendors, testCmd, maxReworks, autoAppr
       todo = Object.fromEntries(Object.entries(rework).map(([v, f]) => [v, P.rework(v, round + 1, `Leader feedback:\n${f}`)]))
     }
   } catch (e) {
-    setStatus('failed')
-    throw e
+    setStatus(stopping ? 'stopped' : 'failed')
+    throw stopping ? new Error(`stopped; the work so far is on the ${branch('*')} branches`) : e
   } finally {
     clearInterval(poll)
     drain()
@@ -373,6 +385,8 @@ export async function run(goal, { leader, vendors, testCmd, maxReworks, autoAppr
     if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.off('data', keys); process.stdin.pause() }
     if (rich) setView('council') // results and menus follow in the council room
     if (made) {
+      // Stopped mid-turn: keep what the agents had written so far on their branches.
+      if (stopping) for (const v of vendors) try { if (!markers(v)) commitAll(wt(v), `styx: ${v} stopped`) } catch {}
       // The branches hold all the work; the checkouts were only scaffolding.
       for (const v of [...vendors, 'integration']) if (!tryGit(['worktree', 'remove', '--force', '--force', wt(v)], repo).ok) fs.rmSync(wt(v), { recursive: true, force: true })
       tryGit(['worktree', 'prune'], repo)

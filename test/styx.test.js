@@ -305,3 +305,30 @@ test('styx update pulls the newest commit into its own clone', () => {
   fs.writeFileSync(path.join(install, 'package.json'), '{}')
   assert.equal(styx().status, 1, 'local changes block the update')
 })
+
+test('stopping a run unwinds it: agents killed, worktrees removed, work kept on the branches', async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'styx-stop-'))
+  dirs.push(repo)
+  const git = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' })
+  git('init', '-q', '-b', 'main')
+  const bin = fileURLToPath(new URL('../bin/styx.js', import.meta.url))
+  const { spawn } = await import('node:child_process')
+  const child = spawn(process.execPath, ['--no-warnings', bin, 'run', 'Build it', '--vendors', 'agy,claude,codex'], { cwd: repo, env: { ...process.env, STYX_FAKE: '1', STYX_FAKE_SLOW: '20000' } })
+  let outText = '', errText = ''
+  child.stdout.on('data', (d) => { outText += d; if (/round 1: /.test(outText) && !child.signalled) { child.signalled = true; setTimeout(() => child.kill('SIGINT'), 300) } })
+  child.stderr.on('data', (d) => { errText += d })
+  const code = await new Promise((r) => child.on('close', r))
+  assert.equal(code, 1, outText + errText)
+  assert.match(errText, /stopped; the work so far is on the styx\/\d+\/\* branches/)
+  assert.equal(git('worktree', 'list').stdout.trim().split('\n').length, 1, 'worktrees removed')
+  const db = openDb(path.join(repo, '.council'))
+  assert.equal(db.prepare('SELECT status FROM sessions').get().status, 'stopped')
+  assert.match(git('branch').stdout, /styx\/\d+\/claude/)
+  // A follow-up on the stopped session starts from its (empty) result and keeps the session's base.
+  const id = db.prepare('SELECT id FROM sessions').get().id
+  const r = spawnSync(process.execPath, ['--no-warnings', bin, 'run', 'Finish it', '--vendors', 'agy,claude,codex', '--auto-approve', '--continue', id], { cwd: repo, encoding: 'utf8', timeout: 60e3, env: { ...process.env, STYX_FAKE: '1' } })
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  assert.match(r.stdout, new RegExp(`following up on session ${id}`))
+  const [a, b] = db.prepare('SELECT base FROM sessions ORDER BY id').all()
+  assert.equal(a.base, b.base, 'a follow-up keeps the base, so export carries both sessions')
+})

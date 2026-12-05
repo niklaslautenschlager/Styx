@@ -11,6 +11,7 @@ const USAGE = `usage:
   styx run "<goal>" [--leader claude] [--vendors agy,claude,codex,opencode]
            [--test-cmd "npm test"] [--max-reworks 3] [--auto-approve] [--export]
            [--opencode-model provider/model] [--effort high | claude=max,codex=low]
+           [--continue <session>]  (follow up on that session's result)
            (default vendors: the installed ones; effort: low|medium|high|xhigh|max, opencode: its model's variants)
   styx status                      recent sessions, rounds and pending visas
   styx show [session]              the council's result (latest session by default)
@@ -25,6 +26,7 @@ const { values: o, positionals: [cmd, ...rest] } = parseArgs({
     leader: { type: 'string', default: 'claude' },
     vendors: { type: 'string', default: VENDORS.filter(installed).join(',') },
     'opencode-model': { type: 'string' },
+    continue: { type: 'string' },
     effort: { type: 'string' },
     'test-cmd': { type: 'string' },
     'max-reworks': { type: 'string', default: '3' },
@@ -57,7 +59,7 @@ try {
     if (!Number.isInteger(maxReworks) || maxReworks < 0) die('--max-reworks must be a whole number >= 0')
     if (o['opencode-model']) process.env.STYX_OPENCODE_MODEL = o['opencode-model']
     if (o.effort) setEffort(o.effort)
-    const ok = await run(goal, { leader: o.leader, vendors, testCmd: o['test-cmd'], maxReworks, autoApprove: o['auto-approve'] })
+    const ok = await run(goal, { leader: o.leader, vendors, testCmd: o['test-cmd'], maxReworks, autoApprove: o['auto-approve'], from: o.continue })
     process.exitCode = ok && (!o.export || exportResult()) ? 0 : 1
   } else die(USAGE)
 } catch (e) {

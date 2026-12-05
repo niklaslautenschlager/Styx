@@ -98,7 +98,14 @@ in a commit.
 
 ## The terminal
 
-- **Menu** (`src/tui.js`): Convene, Result (show / export / merge), Status, Doctor, Demo, Cleanup.
+- **Prompt** (`src/tui.js`): a welcome box and an input box like the vendor CLIs. A goal convenes the council (after
+  the precheck), slash commands do the rest (`/help`). Prompts after a session are follow-ups on its result.
+- **Follow-ups**: `run(goal, { from })` starts the worktrees from `styx/<from>/integration` and stores the earlier
+  session's base, so `show`, `export` and `merge` of the follow-up carry both sessions. The Leader is told it is a
+  follow-up to the earlier goal.
+- **Stopping** (`q`, ctrl+c, SIGINT): every agent process group gets SIGTERM, then SIGKILL after 5 s. Running and later
+  turns reject, `run()` unwinds, commits what each member wrote so far to its branch, removes the worktrees and marks the
+  session `stopped`. The prompt comes back; the CLI exits with code 1.
 - **Session view** (`src/render.js`): tabs. `0` is the council room: planning, objections, reviews, mail, border
   events and Styx messages. `1`..`n` are each member's hall, where its coding turns stream. `Tab` cycles through
   them. Every tab keeps its own scrollback. The status line shows who is working and for how long, and each turn
