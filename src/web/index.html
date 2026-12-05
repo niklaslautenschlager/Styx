@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Styx — Engineering Council</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230b0a10'/><text x='16' y='23' text-anchor='middle' font-size='20' fill='%23a855f7'>◈</text></svg>" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Navigation Bar -->
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <button id="brand-btn" class="brand" type="button" title="Styx Engineering Council">
+          <span class="brand-glyph" aria-hidden="true">◈</span>
+          <span class="brand-name">Styx</span>
+          <span id="app-version" class="brand-version"></span>
+        </button>
+
+        <nav class="nav-tabs" role="tablist" aria-label="Main sections">
+          <button
+            class="nav-tab is-active"
+            role="tab"
+            aria-selected="true"
+            data-tab="ask"
+            id="tab-ask"
+            type="button"
+          >
+            <span class="tab-icon" aria-hidden="true">◇</span>
+            <span>Ask the Council</span>
+            <span id="badge-ask" class="tab-dot" hidden></span>
+          </button>
+          <button
+            class="nav-tab"
+            role="tab"
+            aria-selected="false"
+            data-tab="build"
+            id="tab-build"
+            type="button"
+          >
+            <span class="tab-icon" aria-hidden="true">⌘</span>
+            <span>Build</span>
+            <span id="badge-build" class="tab-dot" hidden></span>
+          </button>
+          <button
+            class="nav-tab"
+            role="tab"
+            aria-selected="false"
+            data-tab="setup"
+            id="tab-setup"
+            type="button"
+          >
+            <span class="tab-icon" aria-hidden="true">⚙</span>
+            <span>Setup</span>
+            <span id="badge-setup" class="tab-dot is-warn" hidden></span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <button
+          id="health-pill"
+          class="health-pill"
+          type="button"
+          title="Council availability — click to open Setup"
+        >
+          <span class="health-dot"></span>
+          <span id="health-pill-text">Checking council…</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Global Visa Approval Overlay Banner -->
+    <div id="visa-banner-root" class="visa-banner-root" aria-live="assertive"></div>
+
+    <!-- Main View Containers (kept mounted so live streams persist across tab switches) -->
+    <main class="main-stage" id="main-stage">
+      <section
+        id="view-ask"
+        class="view-pane is-active"
+        role="tabpanel"
+        aria-labelledby="tab-ask"
+      ></section>
+      <section
+        id="view-build"
+        class="view-pane"
+        role="tabpanel"
+        aria-labelledby="tab-build"
+        hidden
+      ></section>
+      <section
+        id="view-setup"
+        class="view-pane"
+        role="tabpanel"
+        aria-labelledby="tab-setup"
+        hidden
+      ></section>
+    </main>
+
+    <!-- Global Modal Container -->
+    <div id="modal-root" class="modal-root" hidden></div>
+
+    <!-- Global Toast Stack -->
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

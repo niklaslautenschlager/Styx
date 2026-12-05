@@ -10,7 +10,45 @@ const FILES = { agy: 'web/index.html', claude: 'api/server.js', codex: 'tests/ap
 const seated = Object.keys(FILES).filter((x) => prompt.includes(x)) // only the vendors on this council
 const json = (o) => console.log('```json\n' + JSON.stringify(o, null, 2) + '\n```')
 
+const emitUsage = (inputTokens = 400, outputTokens = 160, costUsd = 0.004) => {
+  const c = process.env.STYX_FAKE_PARTIAL_COST && v === 'codex' ? null : costUsd
+  console.log(JSON.stringify({ type: 'styx_usage', usage: { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: c, model: `fake-${v}` } }))
+}
+
 if (role === 'ping') { if (process.env.STYX_FAKE_DOWN === v) process.exit(1); console.log('OK') } // DOWN: a vendor that can't answer
+
+if (role === 'ask') {
+  if (process.env.STYX_FAKE_DOWN === v) process.exit(1)
+  if (process.env.STYX_FAKE_ASK_SLOW) await new Promise((r) => setTimeout(r, Number(process.env.STYX_FAKE_ASK_SLOW)))
+  const follow = prompt.includes('Prior conversation:') ? ' Building on the earlier consensus,' : ''
+  console.log(`**${v} answer:**${follow} For this question, the recommended approach is to start simple and measure first. See [Styx Guide — ${v}](https://example.com/${v}/guide).`)
+  emitUsage(420, 180, 0.0042)
+}
+
+if (role === 'critique') {
+  if (process.env.STYX_FAKE_DOWN === v) process.exit(1)
+  const tone = process.env.STYX_FAKE_ASK_DISAGREE && v === 'codex'
+    ? 'I strongly disagree with the other members: edge cases around concurrency need stricter locking.'
+    : `Peer answers are solid; ${v} adds that error handling and observability should be tested up front.`
+  console.log(tone)
+  emitUsage(310, 120, 0.0031)
+}
+
+if (role === 'synthesize') {
+  if (process.env.STYX_FAKE_BAD_SYNTHESIS && !prompt.includes('Your previous reply was not usable')) {
+    console.log('Here is my plain-text summary without JSON.')
+    process.exit(0)
+  }
+  const disagree = !!process.env.STYX_FAKE_ASK_DISAGREE
+  json({
+    answer: `## Consensus\n\nStart simple, measure early, and verify edge cases with automated tests.${prompt.includes('Prior conversation:') ? ' This continues from our prior discussion.' : ''}`,
+    agreement: disagree ? 52 : 88,
+    agreement_summary: disagree ? 'Members split on how aggressively to enforce concurrency locking.' : 'Members largely agreed on the core approach with complementary details.',
+    dissent: disagree ? [{ vendor: 'codex', point: 'Prefers stricter concurrency locking from day one.' }] : [],
+    sources: [{ title: 'Styx Reference', url: 'https://example.com/styx/reference' }],
+  })
+  emitUsage(600, 240, 0.006)
+}
 
 if (role === 'plan') {
   if (process.env.STYX_FAKE_BAD_PLAN && !prompt.includes('Your previous reply was not usable')) {
@@ -92,4 +130,5 @@ if (role === 'exec') {
     fs.writeFileSync('web/saw.txt', fs.existsSync(f) ? `saw:${fs.readFileSync(f, 'utf8').trim()}\n` : 'missing\n')
   }
   console.log(`summary: ${v} done`)
+  if (process.env.STYX_FAKE_USAGE) emitUsage(500, 220, 0.005)
 }

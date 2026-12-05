@@ -311,7 +311,7 @@ export async function tui() {
   process.on('exit', () => out.write('\x1b[?25h\x1b[?2004l'))
   let repo = null
   try { ({ repo } = councilDir()) } catch {}
-  const cfg = { vendors: VENDORS.filter(installed), leader: '', testCmd: repo ? testDefault(repo) : '', maxReworks: 3, autoApprove: false }
+  const cfg = { vendors: VENDORS.filter(installed), leader: '', testCmd: repo ? testDefault(repo) : '', maxReworks: 3, autoApprove: false, autoApprovePlan: false }
   cfg.leader = cfg.vendors.includes('claude') ? 'claude' : cfg.vendors[0] ?? ''
   let last = null // the session a new goal follows up on
   const history = []
@@ -365,7 +365,12 @@ export async function tui() {
       { label: 'Auto-approve', hint: 'grant every write_lock request', value: true },
     ], { initial: cfg.autoApprove ? 1 : 0 })
     if (autoApprove === null) return
-    Object.assign(cfg, { testCmd, maxReworks, autoApprove })
+    const autoApprovePlan = await select('Plan approval', [
+      { label: 'Ask before coding', hint: 'accept, edit or reject the plan', value: false },
+      { label: 'Auto-approve', hint: 'start coding as soon as the plan is locked', value: true },
+    ], { initial: cfg.autoApprovePlan ? 1 : 0 })
+    if (autoApprovePlan === null) return
+    Object.assign(cfg, { testCmd, maxReworks, autoApprove, autoApprovePlan })
   }
 
   // Only members that answer sit: not logged in, out of usage or a wrong model would stall the session later.
@@ -381,8 +386,25 @@ export async function tui() {
       const ans = await ask('Include your uncommitted files?', { def: 'Y', hint: '(Y/n)' })
       includeUncommitted = !/^n(o)?$/i.test(ans.trim())
     }
+    const onPlan = cfg.autoApprovePlan ? null : async (s) => {
+      out.write('\n' + box([
+        `${PURPLE}${B}◈ Proposed Plan${R}`, '',
+        ...Object.entries(s.sectors).map(([v, ps]) => `  ${who(v)} ${D}→${R} ${ps.join(', ')}  ${D}· ${s.tasks[v]}${R}`),
+      ], width()).join('\n') + '\n\n')
+      const decision = await select('Approve this plan?', [
+        { label: 'Accept', hint: 'start coding now', value: 'accept' },
+        { label: 'Edit', hint: 'send revision notes to the Leader', value: 'edit' },
+        { label: 'Reject', hint: 'cancel this session', value: 'reject' },
+      ])
+      if (!decision || decision === 'reject') return { decision: 'reject' }
+      if (decision === 'edit') {
+        const note = await ask('Revision notes for the Leader', { required: true })
+        return { decision: 'edit', note }
+      }
+      return { decision: 'accept' }
+    }
     try {
-      await run(goal, { ...cfg, vendors, testCmd: cfg.testCmd || undefined, checked: true, from: last ?? undefined, includeUncommitted })
+      await run(goal, { ...cfg, vendors, testCmd: cfg.testCmd || undefined, checked: true, from: last ?? undefined, includeUncommitted, yes: cfg.autoApprovePlan, onPlan })
     } finally {
       const id = openDb(path.join(repo, '.council')).prepare('SELECT id FROM sessions ORDER BY id DESC LIMIT 1').get()?.id
       if (id && tryGit(['rev-parse', '-q', '--verify', `styx/${id}/integration`], repo).ok) last = id

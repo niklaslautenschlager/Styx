@@ -1,0 +1,50 @@
+{
+  "name": "styx-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder",
+    "dist:mac": "electron-builder --mac",
+    "dist:linux": "electron-builder --linux",
+    "dist:win": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "dev.styx.desktop",
+    "productName": "Styx",
+    "files": [
+      "main.js",
+      "preload.cjs",
+      "lib/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      { "from": "../bin", "to": "styx/bin" },
+      { "from": "../src", "to": "styx/src" },
+      { "from": "../package.json", "to": "styx/package.json" },
+      { "from": "../node_modules/yaml", "to": "styx/node_modules/yaml" }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "entitlements.mac.plist",
+      "entitlementsInherit": "entitlements.mac.plist",
+      "notarize": false,
+      "target": ["dmg", "zip"]
+    },
+    "linux": {
+      "category": "Development",
+      "target": ["AppImage", "deb"]
+    },
+    "win": {
+      "target": ["nsis"]
+    }
+  }
+}

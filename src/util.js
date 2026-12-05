@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { rich, say } from './render.js'
+import { bus } from './events.js'
 
 export const VENDORS = ['agy', 'claude', 'codex', 'opencode']
 export const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -17,7 +17,14 @@ export function setEffort(spec) {
     }
   }
 }
-export const installed = (v) => (process.env.PATH ?? '').split(path.delimiter).some((d) => d && fs.existsSync(path.join(d, v)))
+export function installed(v) {
+  const envPath = process.env.PATH ?? process.env.Path ?? ''
+  const dirs = envPath.split(path.delimiter).filter(Boolean)
+  const exts = process.platform === 'win32'
+    ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+    : ['']
+  return dirs.some((d) => exts.some((ext) => fs.existsSync(path.join(d, v + ext))))
+}
 
 export const git = (args, cwd) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -30,8 +37,12 @@ export function tryGit(args, cwd) {
 export const ID = ['-c', 'user.name=Styx', '-c', 'user.email=styx@localhost']
 
 // err: a vendor's stderr (progress noise), shown dimmed in the council room.
-export function log(tag, msg, err = false) {
-  for (const line of String(msg).split('\n')) rich ? say(tag, line, err) : process.stdout.write(`[${tag.padEnd(7)}] ${line}\n`)
+export function log(tag, msg, err = false, emit = null) {
+  const send = emit ?? (bus.size ? (ev) => bus.emit(ev) : null)
+  for (const line of String(msg).split('\n')) {
+    if (send) send({ type: 'line', session: null, seq: 0, ts: Date.now(), vendor: tag, room: 'council', text: line, dim: !!err })
+    else process.stdout.write(`[${tag.padEnd(7)}] ${line}\n`)
+  }
 }
 
 export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
