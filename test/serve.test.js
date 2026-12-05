@@ -598,6 +598,17 @@ test('full Ask lifecycle over HTTP + SSE: meta, POST /api/ask, ask.done, threads
   }
 })
 
+test('the serve token is taken out of process.env so agents cannot inherit it', async () => {
+  process.env.STYX_SERVE_TOKEN = 'env-token-xyz'
+  const srv = await startServer({ port: 0 })
+  try {
+    assert.equal(srv.token, 'env-token-xyz')
+    assert.equal(process.env.STYX_SERVE_TOKEN, undefined)
+  } finally {
+    await srv.close()
+  }
+})
+
 test('POST /api/shutdown cleanly stops the server', async () => {
   const srv = await startServer({ port: 0 })
   const closed = new Promise((resolve) => srv.server.once('close', resolve))

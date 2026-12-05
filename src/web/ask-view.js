@@ -2,6 +2,7 @@
 import {
   VENDOR_ORDER,
   vendorMeta,
+  vendorDot,
   normalizeVendorsMap,
   api,
   openEventStream,
@@ -165,7 +166,7 @@ export function createAskView(root, { onBusyChange } = {}) {
     `<div class="ask-layout">` +
       `<aside class="ask-sidebar" aria-label="Question threads">` +
         `<div class="ask-sidebar-top">` +
-          `<button id="ask-new-btn" class="btn btn-primary btn-sm ask-new-btn" type="button">+ New question</button>` +
+          `<button id="ask-new-btn" class="btn btn-sm ask-new-btn" type="button">New question</button>` +
         `</div>` +
         `<div id="ask-thread-list" class="ask-thread-list"></div>` +
       `</aside>` +
@@ -175,24 +176,25 @@ export function createAskView(root, { onBusyChange } = {}) {
         `</div>` +
         `<div class="ask-composer">` +
           `<div class="ask-composer-inner">` +
-            `<div class="ask-controls-row">` +
-              `<div id="ask-members-row" class="ask-members-row"></div>` +
-              `<div class="ask-options-row">` +
-                `<button id="ask-quick-btn" class="toggle-pill" type="button" title="Ask 2 fast members without critique round">⚡ Quick (2)</button>` +
-                `<label class="toggle-pill" id="ask-skip-critique-label" title="Skip the peer critique round">` +
-                  `<input id="ask-skip-critique" type="checkbox" />` +
-                  `<span>Skip critique</span>` +
-                `</label>` +
-                `<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);">` +
-                  `<span>Leader</span>` +
-                  `<select id="ask-leader-select" class="select" style="padding:3px 8px;font-size:12px;"></select>` +
-                `</label>` +
+            `<div class="ask-input-box">` +
+              `<textarea id="ask-input" class="ask-textarea" rows="1" placeholder="Ask the council" aria-label="Question"></textarea>` +
+              `<div class="ask-controls-row">` +
+                `<div id="ask-members-row" class="ask-members-row" aria-label="Members"></div>` +
+                `<div class="ask-options-row">` +
+                  `<button id="ask-quick-btn" class="toggle-pill" type="button" title="Ask the 2 fastest members and skip the critique round">Quick</button>` +
+                  `<label class="toggle-pill" id="ask-skip-critique-label" title="Skip the peer critique round">` +
+                    `<input id="ask-skip-critique" type="checkbox" />` +
+                    `<span>Skip critique</span>` +
+                  `</label>` +
+                  `<label class="ask-leader-label" title="The member who writes the consensus">` +
+                    `<span>Leader</span>` +
+                    `<select id="ask-leader-select" class="select select-sm"></select>` +
+                  `</label>` +
+                  `<button id="ask-submit-btn" class="btn btn-primary btn-sm" type="button">Ask</button>` +
+                `</div>` +
               `</div>` +
             `</div>` +
-            `<div class="ask-input-box">` +
-              `<textarea id="ask-input" class="ask-textarea" rows="1" placeholder="Ask the council a question… (Cmd/Ctrl+Enter to send)"></textarea>` +
-              `<button id="ask-submit-btn" class="btn btn-primary btn-sm" type="button">Ask</button>` +
-            `</div>` +
+            `<div class="ask-hint">Enter to send · Shift+Enter for a new line</div>` +
           `</div>` +
         `</div>` +
       `</div>` +
@@ -278,7 +280,7 @@ export function createAskView(root, { onBusyChange } = {}) {
           `<button type="button" class="vendor-chip ${selected ? 'is-selected' : ''} ${unavailable ? 'is-unavailable' : ''}" ` +
             `style="--vc:${escapeHtml(m.color)}" data-toggle-vendor="${escapeHtml(v)}" ` +
             `title="${escapeHtml(m.name)}${!installed ? ' (not installed)' : unavailable ? ' (unavailable)' : ''}">` +
-            `<span class="vendor-glyph">${escapeHtml(m.glyph)}</span>` +
+            vendorDot(v) +
             `<span>${escapeHtml(v)}</span>` +
           `</button>`
         )
@@ -290,7 +292,7 @@ export function createAskView(root, { onBusyChange } = {}) {
     els.skipCritiqueLabel.classList.toggle('is-active', state.skipCritique)
 
     els.leaderSelect.innerHTML = state.selectedVendors
-      .map((v) => `<option value="${escapeHtml(v)}" ${v === state.leader ? 'selected' : ''}>${escapeHtml(vendorMeta(v).glyph)} ${escapeHtml(v)}</option>`)
+      .map((v) => `<option value="${escapeHtml(v)}" ${v === state.leader ? 'selected' : ''}>${escapeHtml(v)}</option>`)
       .join('')
 
     if (state.activeTurnId) {
@@ -306,7 +308,7 @@ export function createAskView(root, { onBusyChange } = {}) {
 
   function renderSidebar() {
     if (!state.threads.length) {
-      els.threadList.innerHTML = `<div style="padding:18px 10px;text-align:center;color:var(--text-dim);font-size:12.5px;">No conversations yet</div>`
+      els.threadList.innerHTML = `<div class="sidebar-empty">No questions yet</div>`
       return
     }
 
@@ -326,7 +328,7 @@ export function createAskView(root, { onBusyChange } = {}) {
             `</div>` +
             `<div class="ask-thread-meta">` +
               `<span class="ask-thread-dots">` +
-                vendors.map((v) => `<span style="color:${escapeHtml(vendorMeta(v).color)};font-size:10px;" title="${escapeHtml(v)}">${escapeHtml(vendorMeta(v).glyph)}</span>`).join('') +
+                vendors.map(vendorDot).join('') +
               `</span>` +
               `<span>${escapeHtml([costStr, when].filter(Boolean).join(' · '))}</span>` +
             `</div>` +
@@ -371,14 +373,13 @@ export function createAskView(root, { onBusyChange } = {}) {
       `<div class="cost-breakdown">` +
         entries
           .map(([v, u]) => {
-            const m = vendorMeta(v)
             const tok = (u.inputTokens || 0) + (u.outputTokens || 0)
             const cost = typeof u.costUsd === 'number' ? formatCost(u.costUsd, !!u.partialCost) : '—'
             return (
               `<div class="cost-member-row">` +
-                `<span style="display:inline-flex;align-items:center;gap:6px;">` +
-                  `<span style="color:${escapeHtml(m.color)};">${escapeHtml(m.glyph)}</span>` +
-                  `<strong>${escapeHtml(v)}</strong>` +
+                `<span class="member-name">` +
+                  vendorDot(v) +
+                  `<span>${escapeHtml(v)}</span>` +
                 `</span>` +
                 `<span class="mono" style="color:var(--text-muted);font-size:11.5px;">${escapeHtml(cost)} · ${escapeHtml(formatTokens(tok))} tok</span>` +
               `</div>`
@@ -398,16 +399,15 @@ export function createAskView(root, { onBusyChange } = {}) {
     if (!syn && (turn.error || isStopped || isFailed)) {
       const detail = turn.error || (isStopped ? 'Stopped by user.' : 'The council could not answer this question.')
       return (
-        `<div class="consensus-card" style="border-color:rgba(248,113,113,0.45);">` +
+        `<div class="consensus-card is-error">` +
           `<div class="consensus-header">` +
-            `<span class="consensus-label" style="color:var(--red);">✕ Council run ${escapeHtml(isStopped ? 'stopped' : 'failed')}</span>` +
+            `<span class="consensus-label">${isStopped ? 'Stopped' : 'Failed'}</span>` +
           `</div>` +
-          `<div class="consensus-body" style="color:var(--red);font-size:13px;">${escapeHtml(detail)}</div>` +
+          `<div class="consensus-body">${escapeHtml(detail)}</div>` +
         `</div>`
       )
     }
 
-    const leaderMeta = vendorMeta(turn.leader)
     const usageTotal = turn.usage?.total || turn.usage
     const usageStr = formatUsage(usageTotal)
     const showCost = state.expandedCost.has(turn.id)
@@ -419,10 +419,9 @@ export function createAskView(root, { onBusyChange } = {}) {
         if (typeof d === 'string') {
           return `<div class="dissent-item"><span>•</span><span>${escapeHtml(d)}</span></div>`
         }
-        const vm = vendorMeta(d.vendor)
         return (
           `<div class="dissent-item">` +
-            `<span class="vendor-badge" style="--vc:${escapeHtml(vm.color)}">${escapeHtml(vm.glyph)} ${escapeHtml(d.vendor || 'member')}</span>` +
+            `<span class="dissent-who">${vendorDot(d.vendor)}${escapeHtml(d.vendor || 'member')}</span>` +
             `<span>${escapeHtml(d.point || d.text || d.reason || '')}</span>` +
           `</div>`
         )
@@ -433,8 +432,8 @@ export function createAskView(root, { onBusyChange } = {}) {
       `<article class="consensus-card">` +
         `<div class="consensus-header">` +
           `<div class="consensus-title-row">` +
-            `<span class="consensus-label"><span style="color:var(--accent);">◈</span> Council Consensus</span>` +
-            `<span class="vendor-badge" style="--vc:${escapeHtml(leaderMeta.color)}" title="Synthesized by Council Leader">${escapeHtml(leaderMeta.glyph)} ${escapeHtml(turn.leader)} leader</span>` +
+            `<span class="consensus-label">Consensus</span>` +
+            `<span class="consensus-by" title="Written by the Council Leader">${vendorDot(turn.leader)}${escapeHtml(turn.leader)}</span>` +
           `</div>` +
           `<div style="display:flex;align-items:center;gap:8px;">` +
             (usageStr
@@ -452,7 +451,7 @@ export function createAskView(root, { onBusyChange } = {}) {
         (agr != null || syn.agreementSummary
           ? `<div class="agreement-wrap">` +
               `<div class="agreement-top">` +
-                `<span style="color:var(--text-secondary);font-weight:550;">Agreement Meter</span>` +
+                `<span>Agreement</span>` +
                 (agr != null ? `<span class="agreement-pct" style="color:${agrColor};">${agr}%</span>` : '') +
               `</div>` +
               (agr != null
@@ -466,7 +465,7 @@ export function createAskView(root, { onBusyChange } = {}) {
 
         (dissentItems
           ? `<div class="dissent-callout">` +
-              `<div class="dissent-title">Notable Dissent</div>` +
+              `<div class="dissent-title">Dissent</div>` +
               dissentItems +
             `</div>`
           : '') +
@@ -486,18 +485,18 @@ export function createAskView(root, { onBusyChange } = {}) {
         const err = item?.error
         const dur = item?.durationMs ? formatElapsed(item.durationMs) : ''
         const statusBadge = streaming
-          ? `<span class="pill pill-purple"><span class="spinner"></span> Thinking…</span>`
+          ? `<span class="pill pill-muted"><span class="spinner"></span> Thinking</span>`
           : err
             ? `<span class="pill pill-red">Failed</span>`
             : text
               ? `<span class="pill pill-muted mono">${escapeHtml(dur || 'Done')}</span>`
-              : `<span class="pill pill-muted">Waiting…</span>`
+              : `<span class="pill pill-muted">Waiting</span>`
 
         return (
           `<div class="member-answer-card" style="--vc:${escapeHtml(m.color)}">` +
             `<div class="member-answer-head">` +
-              `<span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;">` +
-                `<span style="color:${escapeHtml(m.color)};">${escapeHtml(m.glyph)}</span>` +
+              `<span class="member-name">` +
+                vendorDot(v) +
                 `<span>${escapeHtml(v)}</span>` +
               `</span>` +
               `<div style="display:flex;align-items:center;gap:6px;">` +
@@ -510,7 +509,7 @@ export function createAskView(root, { onBusyChange } = {}) {
                 ? `<span style="color:var(--red);">${escapeHtml(err)}</span>`
                 : text
                   ? renderMarkdown(text)
-                  : `<span style="color:var(--text-dim);font-style:italic;">Waiting for response…</span>`) +
+                  : `<span class="md-waiting">Waiting for a response</span>`) +
             `</div>` +
           `</div>`
         )
@@ -536,8 +535,8 @@ export function createAskView(root, { onBusyChange } = {}) {
     const critiqueCount = Object.values(turn.critiques || {}).filter((c) => c.text || c.error).length
 
     const memberDots = (turn.vendors || [])
-      .map((v) => `<span style="color:${escapeHtml(vendorMeta(v).color)};" title="${escapeHtml(v)}">${escapeHtml(vendorMeta(v).glyph)} ${escapeHtml(v)}</span>`)
-      .join(' · ')
+      .map((v) => `<span class="member-name">${vendorDot(v)}${escapeHtml(v)}</span>`)
+      .join('')
 
     return (
       `<section class="ask-turn" data-turn-id="${escapeHtml(turn.id)}">` +
@@ -546,7 +545,7 @@ export function createAskView(root, { onBusyChange } = {}) {
             `<div>${escapeHtml(turn.question)}</div>` +
             `<div class="ask-question-meta">` +
               `<span>${memberDots}</span>` +
-              (turn.quick ? `<span class="pill pill-purple">Quick</span>` : '') +
+              (turn.quick ? `<span class="pill pill-muted">Quick</span>` : '') +
               (turn.skipCritique && !turn.quick ? `<span class="pill pill-muted">No critique</span>` : '') +
             `</div>` +
           `</div>` +
@@ -559,7 +558,7 @@ export function createAskView(root, { onBusyChange } = {}) {
           ? `<div class="disclosure">` +
               `<button class="disclosure-toggle" type="button" data-toggle-answers="${escapeHtml(turn.id)}">` +
                 `<span>Individual answers (${answeredCount}/${turn.vendors.length || answeredCount})</span>` +
-                `<span>${answersExpanded ? '▴ Hide' : '▾ Expand'}</span>` +
+                `<span>${answersExpanded ? 'Hide' : 'Show'}</span>` +
               `</button>` +
               (answersExpanded
                 ? `<div class="disclosure-body">${renderMemberCards(turn.answers, turn.vendors, false)}</div>`
@@ -571,7 +570,7 @@ export function createAskView(root, { onBusyChange } = {}) {
           ? `<div class="disclosure">` +
               `<button class="disclosure-toggle" type="button" data-toggle-critiques="${escapeHtml(turn.id)}">` +
                 `<span>Critique round (${critiqueCount})</span>` +
-                `<span>${critiquesExpanded ? '▴ Hide' : '▾ Expand'}</span>` +
+                `<span>${critiquesExpanded ? 'Hide' : 'Show'}</span>` +
               `</button>` +
               (critiquesExpanded
                 ? `<div class="disclosure-body">${renderMemberCards(turn.critiques, turn.vendors, true)}</div>`
@@ -601,9 +600,9 @@ export function createAskView(root, { onBusyChange } = {}) {
     if (!state.turns.length) {
       els.scrollInner.innerHTML =
         `<div class="ask-empty">` +
-          `<div class="ask-empty-glyph" aria-hidden="true">◈</div>` +
-          `<h2>Ask the Council</h2>` +
-          `<p>Every selected member answers blind in parallel, critiques peers to surface blind spots, and the Council Leader synthesizes a scored consensus with dissent.</p>` +
+          `<h2>Ask the council</h2>` +
+          `<p>Each member answers on its own, then reviews the others. The leader writes one answer and notes where members disagreed.</p>` +
+          `<div class="ask-prompts-label">Try</div>` +
           `<div class="ask-prompts">` +
             SAMPLE_PROMPTS.map((p) => `<button class="ask-prompt-card" type="button" data-sample-prompt="${escapeHtml(p)}">${escapeHtml(p)}</button>`).join('') +
           `</div>` +
@@ -963,9 +962,10 @@ export function createAskView(root, { onBusyChange } = {}) {
 
   els.input.addEventListener('input', autoResizeTextarea)
   els.input.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    // Enter sends like every chat; Shift+Enter is a newline, and IME composition keeps its Enter.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault()
-      sendQuestion()
+      if (!state.activeTurnId) sendQuestion() // never let Enter stop a running turn; only the Stop button does
     }
   })
   els.submitBtn.addEventListener('click', sendQuestion)

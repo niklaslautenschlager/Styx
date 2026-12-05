@@ -205,6 +205,8 @@ export async function startServer({
   if (host !== '127.0.0.1' && host !== 'localhost') {
     throw new Error(`styx serve only binds to loopback (127.0.0.1 or localhost), got ${host}`)
   }
+  // Agents and test commands inherit process.env; with the token they could approve their own visas over loopback.
+  delete process.env.STYX_SERVE_TOKEN
 
   let resolvedDefaultRepo = null
   if (defaultRepo) {

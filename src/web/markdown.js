@@ -297,7 +297,7 @@ export function parseUnifiedDiff(patch) {
     if (hunk) {
       oldLn = Number(hunk[1])
       newLn = Number(hunk[2])
-      current.lines.push({ kind: 'hunk', oldLn: '', newLn: '', sign: '@@', text: rawLine })
+      current.lines.push({ kind: 'hunk', oldLn: '', newLn: '', sign: '', text: rawLine }) // text already starts with @@
       continue
     }
 

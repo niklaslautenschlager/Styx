@@ -2,6 +2,7 @@
 import {
   VENDOR_ORDER,
   vendorMeta,
+  vendorDot,
   normalizeVendorsMap,
   api,
   openEventStream,
@@ -21,6 +22,7 @@ import {
   formatTokens,
   formatCost,
   formatElapsed,
+  formatTimeAgo,
 } from './markdown.js'
 
 const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max']
@@ -146,19 +148,25 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
   root.innerHTML =
     `<div class="build-shell">` +
       `<div id="build-folder-bar" class="build-folder-bar"></div>` +
+      `<div class="build-layout">` +
+      `<aside class="ask-sidebar" aria-label="Sessions">` +
+        `<div class="ask-sidebar-top"><button id="build-new-btn" class="btn btn-sm ask-new-btn" type="button">New session</button></div>` +
+        `<div id="build-session-list" class="ask-thread-list"></div>` +
+      `</aside>` +
       `<div id="build-body" class="build-body">` +
         `<div class="build-inner">` +
           `<section id="build-composer-card" class="card goal-card">` +
             `<div id="build-followup-slot"></div>` +
             `<div style="position:relative;">` +
-              `<textarea id="build-goal-input" class="goal-textarea" placeholder="Describe what the council should build or fix… (Cmd/Ctrl+Enter to convene)"></textarea>` +
+              `<textarea id="build-goal-input" class="goal-textarea" placeholder="Describe what to build or fix" aria-label="Goal"></textarea>` +
               `<div id="build-paste-slot" style="margin-top:6px;"></div>` +
             `</div>` +
             `<div class="goal-footer">` +
               `<div id="build-goal-summary" class="goal-summary"></div>` +
               `<div style="display:flex;align-items:center;gap:8px;">` +
-                `<button id="build-advanced-btn" class="btn btn-sm" type="button">⚙ Advanced</button>` +
-                `<button id="build-convene-btn" class="btn btn-primary btn-sm" type="button">◈ Convene Council</button>` +
+                `<span class="ask-hint">Ctrl+Enter to start</span>` +
+                `<button id="build-advanced-btn" class="btn btn-sm" type="button">Settings</button>` +
+                `<button id="build-convene-btn" class="btn btn-primary btn-sm" type="button">Start</button>` +
               `</div>` +
             `</div>` +
           `</section>` +
@@ -167,6 +175,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
           `<div id="build-diff-slot"></div>` +
         `</div>` +
       `</div>` +
+      `</div>` +
       `<div id="build-drawer-backdrop" class="drawer-backdrop" hidden>` +
         `<aside id="build-drawer-panel" class="drawer-panel" aria-label="Advanced build settings"></aside>` +
       `</div>` +
@@ -174,6 +183,8 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
 
   const els = {
     folderBar: root.querySelector('#build-folder-bar'),
+    newBtn: root.querySelector('#build-new-btn'),
+    sessionList: root.querySelector('#build-session-list'),
     followupSlot: root.querySelector('#build-followup-slot'),
     goalInput: root.querySelector('#build-goal-input'),
     pasteSlot: root.querySelector('#build-paste-slot'),
@@ -194,6 +205,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
   function syncTickerAndBusy() {
     const running = isSessionRunning()
     onBusyChange?.(running)
+    els.newBtn.disabled = running
     if (running && !ticker) {
       ticker = setInterval(() => {
         updateLiveTimers()
@@ -289,6 +301,47 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
    * Renderers
    * ========================================================================== */
 
+  function renderSessionList() {
+    const sessions = state.repoInfo?.sessions || []
+    const activeId = state.session?.id
+    els.sessionList.innerHTML = sessions.length
+      ? sessions
+          .map((s) => (
+            `<button type="button" class="ask-thread-item ${s.id === activeId ? 'is-active' : ''}" data-open-session="${escapeHtml(s.id)}">` +
+              `<span class="ask-thread-title" title="${escapeHtml(s.goal || '')}">${escapeHtml(s.goal || s.id)}</span>` +
+              `<span class="ask-thread-meta">` +
+                `<span class="ask-thread-dots">${Object.keys(s.sectors || {}).map(vendorDot).join('')}</span>` +
+                `<span class="session-status is-${escapeHtml(String(s.status || '').toLowerCase())}">${escapeHtml(formatStatusLabel(s.status))} · ${escapeHtml(formatTimeAgo(parseUtcMs(s.created)))}</span>` +
+              `</span>` +
+            `</button>`
+          ))
+          .join('')
+      : `<div class="sidebar-empty">No sessions in this repository yet</div>`
+  }
+
+  function newSession() {
+    if (isSessionRunning()) return
+    sse?.close()
+    sse = null
+    state.session = null
+    state.fromSessionId = null
+    state.halls = {}
+    state.councilFeed = []
+    state.diffData = null
+    state.diffError = null
+    state.deliveryMessage = null
+    state.selectedDiffFile = null
+    els.goalInput.value = ''
+    autoResizeGoal()
+    syncTickerAndBusy()
+    renderComposerMeta()
+    renderPlanApproval()
+    renderWorkspace()
+    renderDiffViewer()
+    renderSessionList()
+    els.goalInput.focus()
+  }
+
   function renderFolderBar() {
     const info = state.repoInfo
     const name = repoBaseName(info?.repo || state.repoPath)
@@ -301,8 +354,8 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
       badges = `<span class="pill pill-red" title="${escapeHtml(info.error || 'Not a git repository')}">Not a git repo</span>`
     } else if (info?.ok) {
       badges =
-        `<span class="pill pill-muted mono" title="Current git branch">⎇ ${escapeHtml(info.branch || 'HEAD')}</span>` +
-        (info.dirty ? `<span class="pill pill-yellow">● Uncommitted changes</span>` : `<span class="pill pill-green">Clean tree</span>`) +
+        `<span class="pill pill-muted mono" title="Current git branch">${escapeHtml(info.branch || 'HEAD')}</span>` +
+        (info.dirty ? `<span class="pill pill-yellow">Uncommitted changes</span>` : `<span class="pill pill-green">Clean tree</span>`) +
         (!info.hasCommits ? `<span class="pill pill-orange">Empty repo (no commits)</span>` : '')
     }
 
@@ -315,7 +368,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
 
     els.folderBar.innerHTML =
       `<div class="folder-info">` +
-        `<span class="folder-name"><span style="color:var(--accent);">◰</span> ${escapeHtml(name)}</span>` +
+        `<span class="folder-name">${escapeHtml(name)}</span>` +
         (fullPath ? `<span class="folder-path" title="${escapeHtml(fullPath)}">${escapeHtml(fullPath)}</span>` : '') +
         badges +
       `</div>` +
@@ -350,9 +403,8 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
 
     const memberPills = state.vendors
       .map((v) => {
-        const m = vendorMeta(v)
         const isLeader = v === state.leader
-        return `<span class="vendor-badge" style="--vc:${escapeHtml(m.color)}">${escapeHtml(m.glyph)} ${escapeHtml(v)}${isLeader ? ' ★' : ''}</span>`
+        return `<span class="member-name">${vendorDot(v)}${escapeHtml(v)}${isLeader ? '<span class="lead-tag">lead</span>' : ''}</span>`
       })
       .join('')
 
@@ -361,7 +413,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
       : ''
 
     els.goalSummary.innerHTML =
-      `<span style="color:var(--text-dim);">Council:</span>` +
+      
       memberPills +
       testPill +
       (state.autoApprovePlan ? `<span class="pill pill-muted">Auto-approve plan</span>` : '')
@@ -369,12 +421,12 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
     const canStart = Boolean(state.repoInfo?.ok) && !isSessionRunning() && !state.startingSession
     els.conveneBtn.disabled = !canStart
     els.conveneBtn.textContent = state.startingSession
-      ? 'Convening…'
+      ? 'Starting…'
       : isSessionRunning()
-        ? 'Session running…'
+        ? 'Running…'
         : state.fromSessionId
-          ? '◈ Run Follow-up'
-          : '◈ Convene Council'
+          ? 'Start follow-up'
+          : 'Start'
   }
 
   function renderPlanApproval() {
@@ -398,7 +450,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
           `<div class="sector-card" style="--vc:${escapeHtml(m.color)}">` +
             `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">` +
               `<span style="font-weight:620;font-size:13px;display:inline-flex;align-items:center;gap:6px;">` +
-                `<span style="color:${escapeHtml(m.color)};">${escapeHtml(m.glyph)}</span> ${escapeHtml(v)}` +
+                vendorDot(v) + `${escapeHtml(v)}` +
               `</span>` +
               (v === s.leader ? `<span class="pill pill-purple">Leader</span>` : '') +
             `</div>` +
@@ -425,7 +477,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
       `<section class="plan-card" aria-label="Plan approval">` +
         `<div class="plan-header">` +
           `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">` +
-            `<span style="font-weight:650;font-size:14.5px;color:var(--text);">◈ Proposed Council Plan</span>` +
+            `<span style="font-weight:650;font-size:14.5px;color:var(--text);">Proposed plan</span>` +
             `<span class="pill pill-yellow">Awaiting your approval${pending.revision ? ` · Rev ${pending.revision}` : ''}</span>` +
           `</div>` +
           `<span style="font-size:12px;color:var(--text-muted);">Nobody edits code until you approve</span>` +
@@ -453,6 +505,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
     }
 
     const running = isSessionRunning()
+    const hasStream = running || state.councilFeed.length > 0 || Object.values(state.halls).some((h) => h.items.length || h.fence)
     const usageTotal = s.usage?.total
     const usageStr = formatUsage(usageTotal)
     const elapsedStr = s.startedAt ? formatElapsed(Date.now() - s.startedAt) : '0s'
@@ -470,7 +523,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
               return (
                 `<div class="cost-member-row">` +
                   `<span style="display:inline-flex;align-items:center;gap:6px;">` +
-                    `<span style="color:${escapeHtml(m.color)};">${escapeHtml(m.glyph)}</span>` +
+                    vendorDot(v) +
                     `<strong>${escapeHtml(v)}</strong>` +
                   `</span>` +
                   `<span class="mono" style="color:var(--text-muted);font-size:11.5px;">${escapeHtml(cost)} · ${escapeHtml(formatTokens(tok))} tok</span>` +
@@ -506,8 +559,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
           `<article class="hall-card" style="--vc:${escapeHtml(m.color)}">` +
             `<div class="hall-header">` +
               `<div class="hall-title">` +
-                `<span class="status-dot ${busySince ? 'is-busy' : s.status === 'approved' ? 'is-done' : ''}"></span>` +
-                `<span style="color:${escapeHtml(m.color)};">${escapeHtml(m.glyph)}</span>` +
+                `<span class="status-dot ${busySince ? 'is-busy' : s.status === 'approved' ? 'is-done' : ''}" title="${busySince ? 'working' : 'idle'}"></span>` +
                 `<span>${escapeHtml(v)}</span>` +
                 (v === s.leader ? `<span class="pill pill-purple" style="font-size:10.5px;">leader</span>` : '') +
               `</div>` +
@@ -531,12 +583,11 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
 
     const feedItems = state.councilFeed
       .map((item) => {
-        const icon = item.kind === 'council' ? '◈' : item.kind === 'border' ? '⇄' : '·'
+        const icon = item.kind === 'council' ? '›' : item.kind === 'border' ? '⇄' : '·'
         if (item.from && item.to) {
-          const fm = vendorMeta(item.from)
           return (
             `<div class="feed-item">` +
-              `<span class="vendor-badge" style="--vc:${escapeHtml(fm.color)}">${escapeHtml(fm.glyph)} ${escapeHtml(item.from)} → ${escapeHtml(item.to)}</span>` +
+              `<span class="member-name">${vendorDot(item.from)}${escapeHtml(item.from)} → ${escapeHtml(item.to)}</span>` +
               `<span>${escapeHtml(item.message || item.text)}</span>` +
             `</div>`
           )
@@ -579,17 +630,18 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
 
         costBreakdownHtml +
 
-        `<div class="hall-grid">${hallCards}</div>` +
+        // a finished session reopened from the sidebar has no stream to show
+        (hasStream ? `<div class="hall-grid">${hallCards}</div>` : '') +
 
-        `<div class="council-feed">` +
+        (hasStream ? `<div class="council-feed">` +
           `<button class="disclosure-toggle" type="button" data-action="toggle-feed">` +
-            `<span>◈ Council Room Feed (${state.councilFeed.length})</span>` +
-            `<span>${state.councilFeedOpen ? '▴ Hide' : '▾ Expand'}</span>` +
+            `<span>Council room (${state.councilFeed.length})</span>` +
+            `<span>${state.councilFeedOpen ? 'Hide' : 'Show'}</span>` +
           `</button>` +
           (state.councilFeedOpen
             ? `<div class="council-feed-list" data-hall-scroll="__council__">${feedItems || `<div class="feed-item is-styx">Council room events will appear here.</div>`}</div>`
             : '') +
-        `</div>` +
+        `</div>` : '') +
       `</div>`
   }
 
@@ -637,12 +689,11 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
       filesMeta
         .map((f) => {
           const owner = ownerOfFile(f.path, sectors)
-          const om = owner ? vendorMeta(owner) : null
           const active = state.selectedDiffFile === f.path
           return (
             `<button class="diff-file-btn ${active ? 'is-active' : ''}" type="button" data-diff-file="${escapeHtml(f.path)}" title="${escapeHtml(f.path)}${owner ? ` (${owner}'s sector)` : ''}">` +
               `<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;">` +
-                `<span style="color:${om ? escapeHtml(om.color) : 'var(--text-dim)'};font-size:11px;flex-shrink:0;" title="${owner ? escapeHtml(owner) : 'shared'}">${om ? escapeHtml(om.glyph) : '·'}</span>` +
+                (owner ? vendorDot(owner) : `<span class="vdot" title="shared"></span>`) +
                 `<span class="diff-file-name">${escapeHtml(f.path)}</span>` +
               `</span>` +
               `<span class="diff-stats">` +
@@ -657,7 +708,6 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
       ? filteredSections
           .map((sec) => {
             const owner = ownerOfFile(sec.path, sectors)
-            const om = owner ? vendorMeta(owner) : null
             const lang = langFromPath(sec.path)
             const linesHtml = sec.binary
               ? `<div style="padding:12px;color:var(--text-dim);">Binary file changed</div>`
@@ -680,7 +730,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
               `<div class="diff-file-section">` +
                 `<div class="diff-file-banner">` +
                   `<span class="mono">${escapeHtml(sec.path)}</span>` +
-                  (om ? `<span class="vendor-badge" style="--vc:${escapeHtml(om.color)}">${escapeHtml(om.glyph)} ${escapeHtml(owner)}</span>` : '') +
+                  (owner ? `<span class="member-name">${vendorDot(owner)}${escapeHtml(owner)}</span>` : '') +
                 `</div>` +
                 linesHtml +
               `</div>`
@@ -751,24 +801,23 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
         return (
           `<button type="button" class="vendor-chip ${selected ? 'is-selected' : ''} ${!installed ? 'is-unavailable' : ''}" ` +
             `style="--vc:${escapeHtml(m.color)}" data-drawer-vendor="${escapeHtml(v)}">` +
-            `<span class="vendor-glyph">${escapeHtml(m.glyph)}</span> ${escapeHtml(v)}` +
+            vendorDot(v) + `<span>${escapeHtml(v)}</span>` +
           `</button>`
         )
       })
       .join('')
 
     const leaderOptions = state.vendors
-      .map((v) => `<option value="${escapeHtml(v)}" ${v === state.leader ? 'selected' : ''}>${escapeHtml(vendorMeta(v).glyph)} ${escapeHtml(v)}</option>`)
+      .map((v) => `<option value="${escapeHtml(v)}" ${v === state.leader ? 'selected' : ''}>${escapeHtml(v)}</option>`)
       .join('')
 
     const effortRows = state.vendors
       .map((v) => {
-        const m = vendorMeta(v)
         const cur = state.effort[v] || ''
         return (
           `<div class="effort-row">` +
             `<span style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;">` +
-              `<span style="color:${escapeHtml(m.color)};">${escapeHtml(m.glyph)}</span> ${escapeHtml(v)}` +
+              vendorDot(v) + `${escapeHtml(v)}` +
             `</span>` +
             `<select class="select" style="padding:3px 8px;font-size:12px;" data-effort-vendor="${escapeHtml(v)}">` +
               EFFORTS.map((lvl) => `<option value="${lvl}" ${cur === lvl ? 'selected' : ''}>${lvl || 'default'}</option>`).join('') +
@@ -912,6 +961,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
     } finally {
       state.inspecting = false
       renderFolderBar()
+      renderSessionList()
       renderComposerMeta()
       if (state.drawerOpen) renderDrawer()
     }
@@ -1165,6 +1215,7 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
       }
       emitPendingVisas()
       syncTickerAndBusy()
+      renderSessionList()
       renderComposerMeta()
       renderPlanApproval()
       renderWorkspace()
@@ -1264,8 +1315,9 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
       renderWorkspace()
       renderDiffViewer()
       connectSessionStream(res.id)
+      inspectRepo(state.repoPath) // puts the new session in the sidebar
     } catch (err) {
-      showToast(`Could not convene council: ${err.message}`, 'error')
+      showToast(`Could not start the session: ${err.message}`, 'error')
     } finally {
       state.startingSession = false
       renderComposerMeta()
@@ -1518,6 +1570,11 @@ export function createBuildView(root, { onBusyChange, onPendingVisasChange } = {
   })
 
   els.conveneBtn.addEventListener('click', () => startSession())
+  els.newBtn.addEventListener('click', newSession)
+  els.sessionList.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-open-session]')
+    if (item && item.dataset.openSession !== state.session?.id) attachSession(item.dataset.openSession, state.repoPath)
+  })
   els.advancedBtn.addEventListener('click', () => {
     state.drawerOpen = !state.drawerOpen
     if (state.drawerOpen) loadOpenCodeModelsOnce()

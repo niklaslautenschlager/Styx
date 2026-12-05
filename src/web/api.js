@@ -1,4 +1,5 @@
 // Zero-build vanilla ESM API client, auth token manager, SSE helper, and Electron bridge wrappers.
+import { escapeHtml } from './markdown.js'
 
 export const VENDOR_ORDER = ['agy', 'claude', 'codex', 'opencode']
 
@@ -10,7 +11,12 @@ export const VENDOR_META = {
 }
 
 export function vendorMeta(id) {
-  return VENDOR_META[id] || { id: String(id || 'unknown'), name: String(id || 'unknown'), glyph: '◈', color: '#a855f7', loginCmd: String(id || ''), sandboxedNatively: false }
+  return VENDOR_META[id] || { id: String(id || 'unknown'), name: String(id || 'unknown'), glyph: '•', color: '#8b8b93', loginCmd: String(id || ''), sandboxedNatively: false }
+}
+
+// Small coloured dot that identifies a vendor; the name goes in the tooltip.
+export function vendorDot(id) {
+  return `<span class="vdot" style="--vc:${escapeHtml(vendorMeta(id).color)}" title="${escapeHtml(id)}" aria-hidden="true"></span>`
 }
 
 /**
